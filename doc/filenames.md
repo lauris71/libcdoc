@@ -125,7 +125,8 @@ Notes:
   on NTFS) — two Unicode spellings of one name cannot silently clobber each
   other
 - the probe only selects the name; the file itself is created **exclusively
-  and without following symlinks** (`std::ios::noreplace`), so a planted
+  and without following symlinks** (`std::ios::noreplace` where the standard
+  library provides it, `O_CREAT|O_EXCL|O_NOFOLLOW` otherwise), so a planted
   symlink (including a dangling one, which passes both the existence probe
   and the canonical path check) can never redirect the write outside the
   output directory. If the name turns out to be occupied anyway (a race or a

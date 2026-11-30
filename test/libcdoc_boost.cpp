@@ -1470,6 +1470,41 @@ BOOST_FIXTURE_TEST_CASE(CipherSinkRejectsDanglingSymlink, FixtureBase)
     fs::remove_all(root);
 }
 
+// ExclusiveOutputFile contract - the primitive behind both extraction
+// sinks: the create is atomic and refuses any existing entry (file or
+// symlink) without following it. Uses std::ios::noreplace where the
+// standard library has it and the O_CREAT|O_EXCL|O_NOFOLLOW fallback
+// otherwise (Ubuntu 22's libstdc++ lacks noreplace).
+BOOST_FIXTURE_TEST_CASE(ExclusiveOutputFileRefusesOccupiedPaths, FixtureBase)
+{
+    fs::path root = tmpDataPath / "exclusive-file";
+    fs::remove_all(root);
+    fs::create_directories(root);
+
+    libcdoc::ExclusiveOutputFile f;
+    BOOST_CHECK(f.open(root / "fresh.txt"));
+    f.write("x", 1);
+    f.close();
+    BOOST_CHECK(!f.bad());
+
+    // An existing regular file is refused and not truncated.
+    libcdoc::ExclusiveOutputFile f2;
+    BOOST_CHECK(!f2.open(root / "fresh.txt"));
+    BOOST_CHECK_EQUAL(fs::file_size(root / "fresh.txt"), 1u);
+
+    // A dangling symlink is refused and its destination is never created.
+    fs::path target = fs::absolute(root / "exclusive-TARGET.txt");
+    std::error_code ec;
+    fs::remove(target, ec);
+    fs::create_symlink(target, root / "link.txt");
+    libcdoc::ExclusiveOutputFile f3;
+    BOOST_CHECK(!f3.open(root / "link.txt"));
+    BOOST_CHECK(!fs::exists(target));
+    BOOST_CHECK(fs::is_symlink(root / "link.txt"));
+
+    fs::remove_all(root);
+}
+
 // filename-report #3: beginDecryption() restarts a fresh extraction cycle -
 // names from an aborted earlier attempt must not become false duplicates.
 // Attempts are isolated: a second beginDecryption() is only legal after the

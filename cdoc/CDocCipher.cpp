@@ -639,26 +639,26 @@ int CDocCipher::Decrypt(const unique_ptr<CDocReader>& rdr, unsigned int lock_idx
             return finish_with(libcdoc::DATA_FORMAT_ERROR);
         }
 
-        // Exclusive, no-follow creation (std::ios::noreplace -> O_CREAT|O_EXCL
-        // on POSIX, CREATE_NEW on Windows): the existence probe in
-        // uniqueExtractedFilename() and this open are separate operations,
-        // and a dangling symlink slips through both filesystem::exists()
-        // (it follows links) and weakly_canonical() (an unresolvable leaf
-        // is left as-is) and would redirect a plain open outside
-        // base_path. noreplace refuses any existing entry - including
-        // symlinks - atomically. When overwriting is explicitly allowed the
-        // previous entry is removed first: remove() unlinks a symlink
-        // itself (it never follows it), so the replacement file is still
-        // created exclusively and the write cannot be redirected.
+        // Exclusive, no-follow creation (ExclusiveOutputFile: std::ios::noreplace
+        // where available, O_CREAT|O_EXCL|O_NOFOLLOW otherwise): the
+        // existence probe in uniqueExtractedFilename() and this open are
+        // separate operations, and a dangling symlink slips through both
+        // filesystem::exists() (it follows links) and weakly_canonical()
+        // (an unresolvable leaf is left as-is) and would redirect a plain
+        // open outside base_path. The create refuses any existing entry -
+        // including symlinks - atomically. When overwriting is explicitly
+        // allowed the previous entry is removed first: remove() unlinks a
+        // symlink itself (it never follows it), so the replacement file is
+        // still created exclusively and the write cannot be redirected.
         if (allow_overwrite) {
             std::error_code rec;
             filesystem::remove(fpath, rec);
         }
-        std::ofstream ofs(fpath, std::ios_base::binary | std::ios_base::noreplace);
-        // fail() covers a failed open() (bad() misses failbit). A failure
-        // here means the name is occupied after all (race or planted link):
-        // fail the whole extraction instead of picking another name.
-        if (ofs.fail()) {
+        libcdoc::ExclusiveOutputFile ofs;
+        // A failure here means the name is occupied after all (race or
+        // planted link): fail the whole extraction instead of picking
+        // another name.
+        if (!ofs.open(fpath)) {
             LOG_ERROR("Cannot exclusively create file {}", fpath.string());
             return finish_with(libcdoc::OUTPUT_STREAM_ERROR);
         }

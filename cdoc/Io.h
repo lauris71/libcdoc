@@ -5,6 +5,7 @@
 #define __IO_H__
 
 #include <cdoc/CDoc.h>
+#include <cdoc/ExclusiveFile.h>
 
 #include <algorithm>
 #include <filesystem>
@@ -317,7 +318,7 @@ struct CDOC_EXPORT FileListConsumer : public MultiDataConsumer {
 
 protected:
 	std::filesystem::path base;
-	std::ofstream ofs;
+	ExclusiveOutputFile ofs;
     // Case-folded dedup keys of all opened names; clashes are renamed.
     std::map<std::string, size_t> _names;
     // Files created during this run, in creation order (for removeCreated).
