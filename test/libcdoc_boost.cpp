@@ -1380,8 +1380,100 @@ BOOST_FIXTURE_TEST_CASE(OverwriteIsOptIn, FixtureBase)
     fs::remove_all(root);
 }
 
+// filename-report: a dangling symlink at the chosen output name slips
+// through both filesystem::exists() (it follows links, so the entry looks
+// absent) and weakly_canonical() (an unresolvable leaf is left as-is) and
+// would redirect a plain open outside the destination. The sinks create
+// files exclusively (no-follow): the extraction fails instead of following
+// the link.
+BOOST_FIXTURE_TEST_CASE(FileListConsumerRejectsDanglingSymlink, FixtureBase)
+{
+    std::vector<uint8_t> container = buildRawContainer({"a.txt"});
+    fs::path root = tmpDataPath / "dangling-symlink-lib";
+    fs::remove_all(root);
+    // Absolute link destination *outside* the output directory: a plain
+    // open would follow the link and create this file.
+    fs::path target = fs::absolute(tmpDataPath / "dangling-symlink-lib-TARGET.txt");
+    std::error_code ec;
+    fs::remove(target, ec);
+    fs::create_directories(root);
+    fs::create_symlink(target, root / "a.txt");
+
+    libcdoc::VectorSource src(container);
+    TestCrypto crypto; crypto.password = "test-password";
+    std::unique_ptr<libcdoc::CDocReader> rdr(
+        libcdoc::CDocReader::createReader(&src, false, nullptr, &crypto, nullptr));
+    BOOST_REQUIRE(rdr != nullptr);
+    std::vector<uint8_t> fmk;
+    BOOST_REQUIRE_EQUAL(rdr->getFMK(fmk, 0), libcdoc::OK);
+    libcdoc::FileListConsumer flc(root.string());
+    BOOST_CHECK_EQUAL(rdr->decrypt(fmk, &flc), libcdoc::OUTPUT_STREAM_ERROR);
+    BOOST_CHECK(!fs::exists(target));
+    BOOST_CHECK(fs::is_symlink(root / "a.txt"));
+    fs::remove_all(root);
+}
+
+// The CLI extraction sink (CDocCipher) enforces the same exclusive,
+// no-follow creation: hard failure by default, and with --overwrite the
+// planted link is replaced by a regular file - never followed.
+BOOST_FIXTURE_TEST_CASE(CipherSinkRejectsDanglingSymlink, FixtureBase)
+{
+    std::vector<uint8_t> container = buildRawContainer({"a.txt"});
+    fs::path root = tmpDataPath / "dangling-symlink-cli";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    std::string containerPath = (root / "t.cdoc").string();
+    std::ofstream(containerPath, std::ios::binary)
+        .write((const char*) container.data(), (std::streamsize) container.size());
+    libcdoc::RcptInfo dec;
+    dec.type = libcdoc::RcptInfo::LOCK;
+    dec.label = "test";
+    dec.secret = std::string("test-password");   // matches TestCrypto in buildRawContainer
+    dec.lock_idx = 0;
+    {
+        // Default: the occupied name (the planted link) fails the whole
+        // extraction with an I/O error; nothing is written through the link.
+        fs::path out = root / "out";
+        fs::create_directories(out);
+        fs::path target = fs::absolute(root / "dangling-symlink-cli-TARGET.txt");
+        std::error_code ec;
+        fs::remove(target, ec);
+        fs::create_symlink(target, out / "a.txt");
+        libcdoc::ToolConf conf;
+        conf.input_files = {containerPath};
+        conf.out = out.string();
+        libcdoc::CDocCipher cipher;
+        BOOST_CHECK_EQUAL(cipher.Decrypt(conf, dec), libcdoc::OUTPUT_STREAM_ERROR);
+        BOOST_CHECK(!fs::exists(target));
+        BOOST_CHECK(fs::is_symlink(out / "a.txt"));
+    }
+    {
+        // --overwrite: the entry is removed first (unlinking the link, not
+        // following it) and recreated exclusively, so extraction succeeds
+        // with a regular file and the link destination is never touched.
+        fs::path out = root / "out2";
+        fs::create_directories(out);
+        fs::path target = fs::absolute(root / "dangling-symlink-cli-TARGET2.txt");
+        std::error_code ec;
+        fs::remove(target, ec);
+        fs::create_symlink(target, out / "a.txt");
+        libcdoc::ToolConf conf;
+        conf.input_files = {containerPath};
+        conf.out = out.string();
+        conf.allow_overwrite = true;
+        libcdoc::CDocCipher cipher;
+        BOOST_CHECK_EQUAL(cipher.Decrypt(conf, dec), 0);
+        BOOST_CHECK(!fs::exists(target));
+        BOOST_REQUIRE(!fs::is_symlink(out / "a.txt"));
+        BOOST_CHECK_EQUAL(fs::file_size(out / "a.txt"), 512u);
+    }
+    fs::remove_all(root);
+}
+
 // filename-report #3: beginDecryption() restarts a fresh extraction cycle -
 // names from an aborted earlier attempt must not become false duplicates.
+// Attempts are isolated: a second beginDecryption() is only legal after the
+// previous attempt was ended, and each attempt authenticates its own stream.
 BOOST_AUTO_TEST_CASE(RetryAfterAbortDoesNotFalseDuplicate)
 {
     std::vector<uint8_t> container = buildRawContainer({"a.txt", "b.txt"});
@@ -1398,11 +1490,51 @@ BOOST_AUTO_TEST_CASE(RetryAfterAbortDoesNotFalseDuplicate)
     BOOST_CHECK_EQUAL(fi.name, "a.txt");
     std::vector<uint8_t> buf(fi.size);
     BOOST_REQUIRE_EQUAL(rdr->readData(buf.data(), buf.size()), (libcdoc::result_t) buf.size());
+    // A second beginDecryption() while the attempt is still active is a
+    // workflow error - the attempt has to be ended first.
+    BOOST_CHECK_EQUAL(rdr->beginDecryption(fmk), libcdoc::WORKFLOW_ERROR);
+    // Ending the aborted attempt still drains and verifies that attempt's
+    // payload.
+    BOOST_CHECK_EQUAL(rdr->finishDecryption(), libcdoc::OK);
     // Retry after an (output-side) abort: the first name must be returned
-    // again, not rejected as a duplicate of the previous attempt.
+    // again, not rejected as a duplicate of the previous attempt - and the
+    // fresh stream is authenticated again.
     BOOST_REQUIRE_EQUAL(rdr->beginDecryption(fmk), libcdoc::OK);
     BOOST_REQUIRE_EQUAL(rdr->nextFile(fi), libcdoc::OK);
     BOOST_CHECK_EQUAL(fi.name, "a.txt");
+    BOOST_CHECK_EQUAL(rdr->finishDecryption(), libcdoc::OK);
+    // The attempt is over: there is nothing left to finish.
+    BOOST_CHECK_EQUAL(rdr->finishDecryption(), libcdoc::WORKFLOW_ERROR);
+}
+
+// filename-report: the payload integrity verdict is per-attempt. A retry
+// must authenticate the current stream - it can never inherit the previous
+// attempt's verdict (an earlier OK must not mask a tampered payload).
+BOOST_AUTO_TEST_CASE(RetryDoesNotReuseIntegrityVerdict)
+{
+    std::vector<uint8_t> container = buildRawContainer({"a.txt", "b.txt"});
+    libcdoc::VectorSource src(container);
+    TestCrypto crypto; crypto.password = "test-password";
+    std::unique_ptr<libcdoc::CDocReader> rdr(
+        libcdoc::CDocReader::createReader(&src, false, nullptr, &crypto, nullptr));
+    BOOST_REQUIRE(rdr != nullptr);
+    std::vector<uint8_t> fmk;
+    BOOST_REQUIRE_EQUAL(rdr->getFMK(fmk, 0), libcdoc::OK);
+    // First attempt on the pristine payload: authenticated OK.
+    BOOST_REQUIRE_EQUAL(rdr->beginDecryption(fmk), libcdoc::OK);
+    libcdoc::FileInfo fi;
+    BOOST_REQUIRE_EQUAL(rdr->nextFile(fi), libcdoc::OK);
+    std::vector<uint8_t> buf(fi.size);
+    BOOST_REQUIRE_EQUAL(rdr->readData(buf.data(), buf.size()), (libcdoc::result_t) buf.size());
+    BOOST_CHECK_EQUAL(rdr->finishDecryption(), libcdoc::OK);
+    // Corrupt a payload byte (VectorSource references the same buffer, so
+    // the retried attempt reads the tampered stream). The header is intact,
+    // so beginDecryption() succeeds and the tamper must surface in the *new*
+    // attempt's verdict - not be masked by the earlier OK.
+    BOOST_REQUIRE(container.size() > 64);
+    container[container.size() - 20] ^= 0xff;
+    BOOST_REQUIRE_EQUAL(rdr->beginDecryption(fmk), libcdoc::OK);
+    BOOST_CHECK_EQUAL(rdr->finishDecryption(), libcdoc::HASH_MISMATCH);
 }
 
 // filename-report #4: the bulk decrypt() path (used by DigiDoc4) must
@@ -1453,6 +1585,44 @@ BOOST_FIXTURE_TEST_CASE(CDoc1BulkDecryptAppliesPolicy, FixtureBase)
         BOOST_CHECK_EQUAL(rec.names[0], "b");
         BOOST_CHECK_EQUAL(rec.names[1], "x.txt");
     }
+}
+
+// filename-report: bulk decrypt() may be retried after a consumer failure -
+// it rewinds and re-reads the container. Each bulk call must use fresh
+// filename state, or the retry sees the earlier call's names as
+// in-container duplicates and rejects the first file.
+BOOST_FIXTURE_TEST_CASE(CDoc1BulkRetryAfterConsumerFailureIsFresh, FixtureBase)
+{
+    RsaKeyCrypto crypto(fetchDataFile(RSAPrivKeyFile));
+    std::vector<uint8_t> container =
+        buildRawContainer({"a.txt", "b.txt"}, 1, fetchDataFile(RSACertFile));
+    libcdoc::VectorSource src(container);
+    std::unique_ptr<libcdoc::CDocReader> rdr(
+        libcdoc::CDocReader::createReader(&src, false, nullptr, &crypto, nullptr));
+    BOOST_REQUIRE(rdr != nullptr);
+    std::vector<uint8_t> fmk;
+    BOOST_REQUIRE_EQUAL(rdr->getFMK(fmk, 0), libcdoc::OK);
+
+    // First call: the consumer fails on the first entry.
+    struct FailingConsumer : public libcdoc::MultiDataConsumer {
+        libcdoc::result_t open(const std::string&, int64_t) override {
+            return libcdoc::OUTPUT_STREAM_ERROR;
+        }
+        libcdoc::result_t write(const uint8_t*, size_t size) noexcept override {
+            return (libcdoc::result_t) size;
+        }
+        libcdoc::result_t close() noexcept override { return libcdoc::OK; }
+        bool isError() noexcept override { return false; }
+    } failing;
+    BOOST_CHECK_EQUAL(rdr->decrypt(fmk, &failing), libcdoc::OUTPUT_STREAM_ERROR);
+
+    // Retry on the same reader: the names must come back unchanged - not
+    // rejected (or renamed) as duplicates of the first call.
+    RecordingConsumer rec;
+    BOOST_CHECK_EQUAL(rdr->decrypt(fmk, &rec), libcdoc::OK);
+    BOOST_REQUIRE_EQUAL(rec.names.size(), 2u);
+    BOOST_CHECK_EQUAL(rec.names[0], "a.txt");
+    BOOST_CHECK_EQUAL(rec.names[1], "b.txt");
 }
 
 // finishDecryption() contract: it always performs the payload integrity
@@ -2674,8 +2844,16 @@ BOOST_AUTO_TEST_CASE(IsReservedDeviceName)
     BOOST_CHECK(libcdoc::isReservedDeviceName("CON"));
     BOOST_CHECK(libcdoc::isReservedDeviceName("com1"));
     BOOST_CHECK(libcdoc::isReservedDeviceName("nul.tar.gz"));
+    // Windows reserves the ISO/IEC 8859-1 superscript digit variants too
+    // (¹ ² ³ count as digits in COM#/LPT# device names).
+    BOOST_CHECK(libcdoc::isReservedDeviceName("COM\xC2\xB9"));        // COM¹
+    BOOST_CHECK(libcdoc::isReservedDeviceName("com\xC2\xB2"));        // com²
+    BOOST_CHECK(libcdoc::isReservedDeviceName("LPT\xC2\xB3" ".txt")); // LPT³.txt
     BOOST_CHECK(!libcdoc::isReservedDeviceName("console"));
     BOOST_CHECK(!libcdoc::isReservedDeviceName("nullable"));
+    BOOST_CHECK(!libcdoc::isReservedDeviceName("COM"));
+    // Only ¹²³ map to digits; a repeated superscript is not a device name.
+    BOOST_CHECK(!libcdoc::isReservedDeviceName("COM\xC2\xB9\xC2\xB9"));
 }
 
 BOOST_AUTO_TEST_CASE(TruncateUtf8)
@@ -2731,6 +2909,7 @@ BOOST_AUTO_TEST_CASE(SuspiciousTraits)
 {
     BOOST_CHECK(libcdoc::hasSuspiciousTraits("a<b.txt"));            // symbols
     BOOST_CHECK(libcdoc::hasSuspiciousTraits("ab:c.txt"));           // NTFS ADS
+    BOOST_CHECK(libcdoc::hasSuspiciousTraits("a\"b.txt"));           // double quote
     BOOST_CHECK(libcdoc::hasSuspiciousTraits("a\\b.txt"));
     BOOST_CHECK(libcdoc::hasSuspiciousTraits("a|b"));
     BOOST_CHECK(libcdoc::hasSuspiciousTraits("a?b"));
@@ -2741,6 +2920,7 @@ BOOST_AUTO_TEST_CASE(SuspiciousTraits)
     BOOST_CHECK(libcdoc::hasSuspiciousTraits("a "));                 // trailing space
     BOOST_CHECK(libcdoc::hasSuspiciousTraits("CON"));
     BOOST_CHECK(libcdoc::hasSuspiciousTraits("a/CON.txt"));
+    BOOST_CHECK(libcdoc::hasSuspiciousTraits("COM\xC2\xB9.txt"));    // superscript device
     BOOST_CHECK(libcdoc::hasSuspiciousTraits(std::string(300, 'a'))); // long component
 }
 
@@ -2767,6 +2947,7 @@ BOOST_AUTO_TEST_SUITE(FilenameRepair)
 BOOST_AUTO_TEST_CASE(RepairRemovesSymbolsAndReplacesInvalid)
 {
     BOOST_CHECK_EQUAL(libcdoc::repairFilename("a<b>:c.txt"), "abc.txt");
+    BOOST_CHECK_EQUAL(libcdoc::repairFilename("a\"b.txt"), "ab.txt");   // double quote
     BOOST_CHECK_EQUAL(libcdoc::repairFilename(std::string("a\xC0\xAF" "b")), "a__b");
     BOOST_CHECK_EQUAL(libcdoc::repairFilename("a\tb"), "a_b");
     BOOST_CHECK_EQUAL(libcdoc::repairFilename("a\xE2\x80\xAE" "b"), "a_b");
@@ -2791,6 +2972,7 @@ BOOST_AUTO_TEST_CASE(RepairEdgesDevicesAndEmpty)
     BOOST_CHECK_EQUAL(libcdoc::repairFilename("..x"), "__x");
     BOOST_CHECK_EQUAL(libcdoc::repairFilename("CON"), "_CON");
     BOOST_CHECK_EQUAL(libcdoc::repairFilename("a/CON.txt"), "a/_CON.txt");
+    BOOST_CHECK_EQUAL(libcdoc::repairFilename("COM\xC2\xB9.txt"), "_COM\xC2\xB9.txt");
     BOOST_CHECK_EQUAL(libcdoc::repairFilename("---"), "unnamed");
     BOOST_CHECK_EQUAL(libcdoc::repairFilename("..."), "unnamed");
     BOOST_CHECK_EQUAL(libcdoc::repairFilename(""), "unnamed");
@@ -2809,8 +2991,8 @@ BOOST_AUTO_TEST_CASE(RepairIsIdempotentAndAlwaysClean)
 {
     const char *nasty[] = {
         "", " ", "...", "-", "---", "..", "/etc/passwd", "../..",
-        "a/../b", "a//b", "a/b/", "a<b>:c?d|e*f", "a\\b",
-        "CON", "con.txt", "COM1", " . -x. ", "a\tb", "a\x80\xFF" "z", ".bashrc", "..x",
+        "a/../b", "a//b", "a/b/", "a<b>:c?d|e*f", "a\"b", "a\\b",
+        "CON", "con.txt", "COM1", "COM\xC2\xB9.txt", " . -x. ", "a\tb", "a\x80\xFF" "z", ".bashrc", "..x",
         "a\xE2\x80\xAE" "b", "\xEF\xBF\xBE", "unnamed",
     };
     for (const char *raw : nasty) {
@@ -2891,6 +3073,38 @@ BOOST_AUTO_TEST_CASE(DeduplicateFilenameTruncatesLongStems)
     BOOST_CHECK_LE(renamed.size(), 255u);
     BOOST_CHECK(renamed.ends_with(".txt"));
     BOOST_CHECK(renamed != name);
+    BOOST_CHECK(libcdoc::isValidUtf8(renamed));
+}
+
+BOOST_AUTO_TEST_CASE(DeduplicateFilenameKeepsParentPath)
+{
+    // ALLOW_PATHNAMES names are relative paths: the " (N)" suffix belongs
+    // to the basename. A dot in a parent directory is not an extension -
+    // the directory must never be renamed.
+    std::map<std::string, size_t> seen;
+    BOOST_CHECK_EQUAL(libcdoc::deduplicateFilename(seen, "dir.v1/report"), "dir.v1/report");
+    BOOST_CHECK_EQUAL(libcdoc::deduplicateFilename(seen, "dir.v1/report"), "dir.v1/report (1)");
+    // Dotted parent + dotted basename: the suffix goes before the
+    // basename's extension only.
+    BOOST_CHECK_EQUAL(libcdoc::deduplicateFilename(seen, "a.b/c.d"), "a.b/c.d");
+    BOOST_CHECK_EQUAL(libcdoc::deduplicateFilename(seen, "a.b/c.d"), "a.b/c (1).d");
+    // Different parents with the same basename are distinct entries.
+    BOOST_CHECK_EQUAL(libcdoc::deduplicateFilename(seen, "other/report"), "other/report");
+}
+
+BOOST_AUTO_TEST_CASE(DeduplicateFilenameCapsBasenameOnly)
+{
+    // The 255-byte limit is per path component: a long parent path is kept
+    // verbatim and only the basename stem is truncated to fit.
+    std::map<std::string, size_t> seen;
+    std::string parent = std::string(200, 'p') + "/";
+    std::string name = parent + std::string(240, 'a') + ".txt";
+    BOOST_CHECK_EQUAL(libcdoc::deduplicateFilename(seen, name), name);
+    std::string renamed = libcdoc::deduplicateFilename(seen, name);
+    BOOST_CHECK(renamed.starts_with(parent));                // parent untouched
+    BOOST_CHECK(renamed.ends_with(".txt"));
+    std::string renamed_base = renamed.substr(parent.size());
+    BOOST_CHECK_LE(renamed_base.size(), 255u);               // cap is per component
     BOOST_CHECK(libcdoc::isValidUtf8(renamed));
 }
 

@@ -124,6 +124,14 @@ Notes:
   case and Unicode normalization folding (NFC/NFD on macOS APFS, case folding
   on NTFS) — two Unicode spellings of one name cannot silently clobber each
   other
+- the probe only selects the name; the file itself is created **exclusively
+  and without following symlinks** (`std::ios::noreplace`), so a planted
+  symlink (including a dangling one, which passes both the existence probe
+  and the canonical path check) can never redirect the write outside the
+  output directory. If the name turns out to be occupied anyway (a race or a
+  planted link), the extraction fails with an I/O error; with `--overwrite`
+  the previous entry is removed first (unlinking a link, not following it)
+  and the file is still created exclusively
 - when extraction aborts with a payload integrity failure or a name policy
   violation, the files created during the run are deleted again
   ([specification §5.3.2](https://open-eid.github.io/CDOC2/2.0/02_protocol_and_cryptography_spec/ch03_container_format/#requirements-for-payload-unpacking))

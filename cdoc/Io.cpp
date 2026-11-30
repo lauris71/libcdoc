@@ -135,11 +135,25 @@ result_t FileListConsumer::open(const std::string &name, int64_t size) {
         return DATA_FORMAT_ERROR;
     }
 
-    ofs.open(target, std::ios_base::binary);
+    // Exclusive, no-follow creation (std::ios::noreplace -> O_CREAT|O_EXCL
+    // on POSIX, CREATE_NEW on Windows): the open is atomic and refuses any
+    // existing entry - including a dangling symlink, which slips through
+    // both the existence probe in uniqueExtractedFilename() (it follows
+    // links, so a dangling one looks absent) and weakly_canonical() (an
+    // unresolvable leaf is left as-is) and would redirect a plain open
+    // outside `base`. The probe above only selects a name; this open is the
+    // enforcement point. FileListConsumer never overwrites, so a refused
+    // open (name occupied after all: race or planted link) fails the whole
+    // extraction instead of guessing another name.
+    ofs.open(target, std::ios_base::binary | std::ios_base::noreplace);
     // N23: ofs.bad() misses failbit set by a failed open() (e.g. permission
     // denied, read-only filesystem). Check fail() instead so extraction
     // reports the error instead of "succeeding" with nothing written.
-    if (ofs.fail()) return OUTPUT_STREAM_ERROR;
+    if (ofs.fail()) {
+        LOG_ERROR("FileListConsumer::open: cannot exclusively create {} "
+                  "(occupied or not writable)", target.string());
+        return OUTPUT_STREAM_ERROR;
+    }
     _created.push_back(std::move(target));
     return OK;
 }

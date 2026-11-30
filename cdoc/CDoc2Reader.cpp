@@ -78,13 +78,32 @@ struct CDoc2Reader::Private {
     // (returned-name dedup keys + raw stored-name keys).
     libcdoc::FilenameState names;
 
-    // Set once beginDecryption() succeeded.
+    // True while a decryption attempt is active (beginDecryption() succeeded
+    // and the attempt has not been ended yet). beginDecryption() refuses to
+    // start a second attempt over a live one.
     bool began = false;
-    // Payload integrity verdict, recorded when first determined so that
-    // finishDecryption() reports it consistently even after the stream
-    // was torn down by an earlier failure.
+    // Payload integrity verdict of the *current attempt*, recorded when
+    // first determined so that finishDecryption() reports it consistently
+    // even after the stream was torn down by an earlier failure. Reset by
+    // endSession(): a retried attempt must authenticate its own stream and
+    // can never inherit the previous attempt's verdict.
     bool integrity_checked = false;
     result_t integrity_result = OK;
+
+    // End the current decryption attempt: drop everything decrypt-related
+    // (streams, per-attempt name bookkeeping, payload integrity verdict) so
+    // the reader is ready for a fresh attempt. The parsed header, locks and
+    // stream position are kept - getFMK() and a retried beginDecryption()
+    // need them.
+    void endSession() {
+        dec.reset();
+        zsrc.reset();
+        tar.reset();
+        names = libcdoc::FilenameState{};
+        began = false;
+        integrity_checked = false;
+        integrity_result = OK;
+    }
 
     // Drain the remainder of the encrypted payload and verify the AEAD tag.
     // Safe to call multiple times: once the stream has been drained and
@@ -109,7 +128,8 @@ struct CDoc2Reader::Private {
     // as the main error, overriding any other error encountered earlier
     // during decryption. Callers run this on every mid-decryption failure
     // path and report the local error only when this returns OK. The result
-    // is recorded so finishDecryption() can re-report it later.
+    // is recorded for the current attempt so finishDecryption() can
+    // re-report it later within the same attempt.
     result_t verifyPayloadIntegrity() {
         if (integrity_checked) return integrity_result;
         integrity_result = decryptAllAndClose();
@@ -438,6 +458,21 @@ CDoc2Reader::getFMK(std::vector<uint8_t>& fmk, unsigned int lock_idx)
 libcdoc::result_t
 CDoc2Reader::decrypt(const std::vector<uint8_t>& fmk, libcdoc::MultiDataConsumer *consumer)
 {
+    // Every exit ends the attempt via finishDecryption() (drain + verify +
+    // reset) and prefers the payload integrity verdict over the local error.
+    auto finish_with = [&](libcdoc::result_t local, std::string err) -> libcdoc::result_t {
+        libcdoc::result_t fr = finishDecryption();
+        if (fr != libcdoc::OK) {
+            LOG_ERROR("{}", last_error);
+            return fr;
+        }
+        if (local != libcdoc::OK) {
+            setLastError(err);
+            LOG_ERROR("{}", last_error);
+        }
+        return local;
+    };
+
     int64_t result = beginDecryption(fmk);
     if (result != libcdoc::OK) return result;
     std::string name;
@@ -445,34 +480,18 @@ CDoc2Reader::decrypt(const std::vector<uint8_t>& fmk, libcdoc::MultiDataConsumer
     result = nextFile(name, size);
     while (result == libcdoc::OK) {
         result = consumer->open(name, size);
-        if (result != libcdoc::OK) {
-            // Payload integrity failure overrides the consumer error.
-            if (result_t ir = priv->verifyPayloadIntegrity(); ir != OK) {
-                setLastError("Crypto payload integrity check failed");
-                LOG_ERROR("{}", last_error);
-                return ir;
-            }
-            setLastError(consumer->getLastErrorStr(result));
-            LOG_ERROR("{}", last_error);
-            return result;
-        }
+        if (result != libcdoc::OK)
+            return finish_with(result, consumer->getLastErrorStr(result));
         result = consumer->writeAll(*priv->tar);
-        if (result < 0) {
-            // Payload integrity failure overrides the consumer error.
-            if (result_t ir = priv->verifyPayloadIntegrity(); ir != OK) {
-                setLastError("Crypto payload integrity check failed");
-                LOG_ERROR("{}", last_error);
-                return ir;
-            }
-            setLastError(consumer->getLastErrorStr(result));
-            LOG_ERROR("{}", last_error);
-            return result;
-        }
+        if (result < 0)
+            return finish_with(result, consumer->getLastErrorStr(result));
         result = nextFile(name, size);
     }
     if (result != libcdoc::END_OF_STREAM) {
         LOG_ERROR("{}", last_error);
-        return result;
+        // nextFile() already recorded the error text and - when the payload
+        // integrity failed - already returned that verdict as the result.
+        return finish_with(result, last_error);
     }
     return finishDecryption();
 }
@@ -481,6 +500,19 @@ libcdoc::result_t
 CDoc2Reader::beginDecryption(const std::vector<uint8_t>& fmk)
 {
     LOG_DBG("CDoc2Reader::beginDecryption");
+    // A new attempt may only start once the previous one was ended with
+    // finishDecryption(). This keeps attempts isolated: a retry can never
+    // inherit the previous attempt's streams, name bookkeeping or payload
+    // integrity verdict.
+    if (priv->began) {
+        setLastError("beginDecryption() called while a decryption is already in progress");
+        LOG_ERROR("{}", last_error);
+        return libcdoc::WORKFLOW_ERROR;
+    }
+    // Fresh per-attempt state: drop the name bookkeeping so names seen in
+    // an earlier attempt are not false duplicates, and drop the payload
+    // integrity verdict so this attempt authenticates its own stream.
+    priv->endSession();
     if(fmk.size() != 32) {
         setLastError("No decryption key provided or invalid key length");
         LOG_ERROR("{}", last_error);
@@ -495,9 +527,6 @@ CDoc2Reader::beginDecryption(const std::vector<uint8_t>& fmk)
         }
     }
     priv->_at_nonce = false;
-    // A (re)try is a fresh extraction cycle: drop the name bookkeeping so
-    // names seen in an earlier attempt are not false duplicates.
-    priv->names = libcdoc::FilenameState{};
     std::vector<uint8_t> cek = libcdoc::Crypto::expand(fmk, libcdoc::CDoc2::CEK);
     LOG_TRACE_KEY("cek: {}", cek);
 
@@ -506,6 +535,9 @@ CDoc2Reader::beginDecryption(const std::vector<uint8_t>& fmk)
         if(auto rv = priv->dec->updateAAD(aad); rv != OK) {
             setLastError(priv->dec->getLastErrorStr(rv));
             LOG_ERROR("{}", last_error);
+            // A half-built stream is not an attempt: leave no session behind
+            // so the caller may retry.
+            priv->endSession();
             return rv;
         }
     }
@@ -598,7 +630,7 @@ CDoc2Reader::finishDecryption()
 {
     LOG_DBG("CDoc2Reader::finishDecryption");
     if (!priv->began) {
-        setLastError("finishDecryption() called before beginDecryption()");
+        setLastError("finishDecryption() called without an active decryption");
         LOG_ERROR("{}", last_error);
         return libcdoc::WORKFLOW_ERROR;
     }
@@ -616,6 +648,10 @@ CDoc2Reader::finishDecryption()
     if (rv != OK) {
         setLastError("Crypto payload integrity check failed");
     }
+    // End of attempt: drop all decrypt-related state (the verdict was just
+    // consumed; keeping it would let a retry inherit it). The parsed
+    // header, locks and stream position stay available for a new attempt.
+    priv->endSession();
     return rv;
 }
 

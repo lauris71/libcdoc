@@ -587,8 +587,9 @@ int CDocCipher::Decrypt(const unique_ptr<CDocReader>& rdr, unsigned int lock_idx
     // the local error. Integrity failures and name policy aborts also
     // remove the files written during the run (spec §5.3.2); plain
     // output-side errors keep whatever was extracted. WORKFLOW_ERROR from
-    // finishDecryption() means no verdict is available (decryption never
-    // began) and does not mask the local error.
+    // finishDecryption() means no verdict is available (no active
+    // decryption: never began or already finished) and does not mask the
+    // local error.
     auto finish_with = [&](libcdoc::result_t local) -> int {
         libcdoc::result_t fr = rdr->finishDecryption();
         if (fr != libcdoc::OK && fr != libcdoc::WORKFLOW_ERROR) {
@@ -638,10 +639,27 @@ int CDocCipher::Decrypt(const unique_ptr<CDocReader>& rdr, unsigned int lock_idx
             return finish_with(libcdoc::DATA_FORMAT_ERROR);
         }
 
-        std::ofstream ofs(fpath, std::ios_base::binary);
-        // fail() covers a failed open() (bad() misses failbit).
+        // Exclusive, no-follow creation (std::ios::noreplace -> O_CREAT|O_EXCL
+        // on POSIX, CREATE_NEW on Windows): the existence probe in
+        // uniqueExtractedFilename() and this open are separate operations,
+        // and a dangling symlink slips through both filesystem::exists()
+        // (it follows links) and weakly_canonical() (an unresolvable leaf
+        // is left as-is) and would redirect a plain open outside
+        // base_path. noreplace refuses any existing entry - including
+        // symlinks - atomically. When overwriting is explicitly allowed the
+        // previous entry is removed first: remove() unlinks a symlink
+        // itself (it never follows it), so the replacement file is still
+        // created exclusively and the write cannot be redirected.
+        if (allow_overwrite) {
+            std::error_code rec;
+            filesystem::remove(fpath, rec);
+        }
+        std::ofstream ofs(fpath, std::ios_base::binary | std::ios_base::noreplace);
+        // fail() covers a failed open() (bad() misses failbit). A failure
+        // here means the name is occupied after all (race or planted link):
+        // fail the whole extraction instead of picking another name.
         if (ofs.fail()) {
-            LOG_ERROR("Cannot open file {} for writing", fpath.string());
+            LOG_ERROR("Cannot exclusively create file {}", fpath.string());
             return finish_with(libcdoc::OUTPUT_STREAM_ERROR);
         }
         created.push_back(fpath);
@@ -757,7 +775,8 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
 
     // Payload integrity takes precedence over local errors (CDOC2 §5.3.2):
     // every extraction exit runs finishDecryption() and reports its status
-    // as the main error. WORKFLOW_ERROR means no verdict (never began) and
+    // as the main error. WORKFLOW_ERROR means no verdict (no active
+    // decryption) and
     // does not mask the local error.
     auto finish_with = [&](libcdoc::result_t local) -> int {
         libcdoc::result_t fr = rdr->finishDecryption();

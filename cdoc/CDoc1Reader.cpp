@@ -56,6 +56,9 @@ struct CDoc1Reader::Private
     std::unique_ptr<libcdoc::VectorSource> src;
     // Per-reader entry-name bookkeeping for applyFilenamePolicy().
     libcdoc::FilenameState names;
+    // True while a pull-interface attempt is active (beginDecryption()
+    // succeeded and finishDecryption() has not ended it yet).
+    bool began = false;
 
     // N10: RSA oracle throttle state. Set during getFMK when the lock is
     // RSA; empty otherwise (no throttle for ECC/AES-wrap paths).
@@ -243,7 +246,12 @@ CDoc1Reader::decrypt(const std::vector<uint8_t>& fmk, libcdoc::MultiDataConsumer
 {
     libcdoc::FilenamePolicy policy = libcdoc::filenamePolicyFromString(
         conf ? std::string_view(conf->getValue(libcdoc::Configuration::FILENAME_MODE)) : std::string_view{});
-    PolicyConsumer guarded{*dst, policy, d->names};
+    // Fresh filename state per bulk call: decrypt() rewinds and re-reads
+    // the container (decryptData() seeks back to the start), so a retried
+    // call after a consumer failure must not see the earlier call's names
+    // as in-container duplicates - it would reject or rename the first file.
+    libcdoc::FilenameState names;
+    PolicyConsumer guarded{*dst, policy, names};
     return CDoc1Reader::decryptData(fmk, [&](DataSource &src, const std::string &mime) -> result_t {
         if(mime == MIME_DDOC || mime == MIME_DDOC_OLD) {
             LOG_DBG("Contains DDoc content {}", mime);
@@ -268,7 +276,17 @@ CDoc1Reader::decrypt(const std::vector<uint8_t>& fmk, libcdoc::MultiDataConsumer
 libcdoc::result_t
 CDoc1Reader::beginDecryption(const std::vector<uint8_t>& fmk)
 {
-    return CDoc1Reader::decryptData(fmk, [&](DataSource &src, const std::string &mime) -> result_t {
+    // A new attempt may only start once the previous one was ended with
+    // finishDecryption() - the same isolation rule as CDoc2Reader.
+    if (d->began) {
+        setLastError("beginDecryption() called while a decryption is already in progress");
+        LOG_ERROR("{}", last_error);
+        return libcdoc::WORKFLOW_ERROR;
+    }
+    // Fresh per-attempt state: entry-name bookkeeping from an earlier
+    // attempt must not become false duplicates in this one.
+    d->names = libcdoc::FilenameState{};
+    auto rv = CDoc1Reader::decryptData(fmk, [&](DataSource &src, const std::string &mime) -> result_t {
         if(mime == MIME_DDOC || mime == MIME_DDOC_OLD) {
             LOG_DBG("Contains DDoc content {}", mime);
             auto rv = DDOCReader(src).files(d->files);
@@ -293,13 +311,36 @@ CDoc1Reader::beginDecryption(const std::vector<uint8_t>& fmk)
         });
         return OK;
     });
+    if (rv != libcdoc::OK) {
+        // A failed begin leaves no attempt behind: drop the partial parse
+        // (and the per-attempt name bookkeeping) so a retry can start clean.
+        d->files.clear();
+        d->f_pos = -1;
+        d->names = libcdoc::FilenameState{};
+        return rv;
+    }
+    d->began = true;
+    return libcdoc::OK;
 }
 
 libcdoc::result_t
 CDoc1Reader::finishDecryption()
 {
+    if (!d->began) {
+        setLastError("finishDecryption() called without an active decryption");
+        LOG_ERROR("{}", last_error);
+        return libcdoc::WORKFLOW_ERROR;
+    }
+    // End of attempt: drop everything decrypted/parsed during it (file
+    // buffers, per-attempt name bookkeeping) so a retried beginDecryption()
+    // starts fresh. The parsed header (properties, locks, method) and the
+    // source are kept - getFMK() and a retry need them.
     d->src.reset();
     d->files.clear();
+    d->f_pos = -1;
+    d->names = libcdoc::FilenameState{};
+    d->began = false;
+    setLastError({});
     return libcdoc::OK;
 }
 

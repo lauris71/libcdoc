@@ -1,6 +1,15 @@
 // SPDX-FileCopyrightText: Estonian Information System Authority
 // SPDX-License-Identifier: LGPL-2.1-or-later
 
+// CDocTool.java is a demonstration of the libcdoc Java (SWIG) API and a
+// check that the Java bindings work as intended - it is NOT a production
+// tool. It is not maintained as a hardened frontend (in particular its
+// filename handling is not hardened against hostile containers) and must
+// not be used to open containers from uncontrolled sources. In a production
+// environment use the native cdoc-tool binary (cdoc-tool.exe on Windows)
+// instead of this example. If you integrate the libcdoc API directly,
+// apply the documented filename policy (doc/filenames.md).
+
 package ee.ria.cdoc;
 
 import java.io.File;
@@ -308,6 +317,9 @@ public class CDocTool {
 
     public static void main(String[] args) {
         System.out.println("Java CDocTool");
+        System.out.println("NOTE: CDocTool is a Java API demonstration, not a production tool -");
+        System.out.println("      do not use it to open containers from uncontrolled sources.");
+        System.out.println("      Use the native cdoc-tool (cdoc-tool.exe) instead in production.");
         if (args.length == 0) {
             failUsage("No action specified");
         }

@@ -61,6 +61,13 @@ public:
      *
      * Starts decryption of the container. This may involve parsing and decrypting headers, checking
      * file and key integrity etc.
+     *
+     * Only one decryption attempt may be active at a time: calling this again
+     * before the previous attempt was ended with finishDecryption() returns
+     * WORKFLOW_ERROR. Every attempt starts with fresh state (entry-name
+     * bookkeeping and the payload integrity verdict), so a CDoc2 retry always
+     * authenticates its own stream and never inherits a previous attempt's
+     * verdict.
      * @param fmk File Master Key of the document
      * @return error code or OK
      */
@@ -100,9 +107,14 @@ public:
      * policy violation, ...). For CDoc2 it drains the remainder of the
      * payload and verifies the AEAD tag, so a non-OK integrity result must
      * be reported as the main error, overriding any local error
-     * (CDOC2 §5.3.2). When the payload integrity was already checked, the
-     * recorded verdict is returned again. WORKFLOW_ERROR is only returned
-     * when called before beginDecryption().
+     * (CDOC2 §5.3.2). When the payload integrity was already checked during
+     * the attempt, the recorded verdict is returned again.
+     *
+     * Finishing ends the attempt: all decrypt-related state is dropped,
+     * while the parsed header, locks and stream position are kept, so a new
+     * attempt may be started with beginDecryption() (a retry). WORKFLOW_ERROR
+     * is returned - with no verdict available - when called before
+     * beginDecryption() or after the attempt has already been finished.
      * @return error code or OK
      */
     virtual result_t finishDecryption() = 0;

@@ -407,6 +407,12 @@ fails, the data should be assumed incomplete or corrupted. The finalizer must be
 including when the loop stopped on a local error (I/O failure, name policy violation): it drains the payload, verifies the integrity
 and its result takes precedence over any local error (a failed integrity check is always the main error).
 
+`finishDecryption()` ends the attempt: all decrypt-related state is dropped (entry-name bookkeeping and the payload integrity verdict),
+while the parsed header, locks and stream position are kept. The same reader may then be reused for a retry with `beginDecryption()`
+(for example after an output-side abort): the new attempt starts with fresh state and authenticates the payload itself - it never
+inherits a previous attempt's integrity verdict. Calling `beginDecryption()` again while an attempt is still active, or calling
+`finishDecryption()` outside an attempt, returns WORKFLOW_ERROR.
+
 ---
 
 ### Implementation Example

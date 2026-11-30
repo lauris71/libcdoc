@@ -320,6 +320,14 @@ isReservedDeviceName(std::string_view component)
         "COM6", "COM7", "COM8", "COM9",
         "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
         "LPT6", "LPT7", "LPT8", "LPT9",
+        // Windows also reserves the ISO/IEC 8859-1 superscript digit
+        // variants: it recognizes \xC2\xB9 \xC2\xB2 \xC2\xB3 (U+00B9/2/3)
+        // as digits in COM#/LPT# device names, so COM¹, COM², COM³, LPT¹,
+        // LPT² and LPT³ address the same devices and are reserved in
+        // every directory (learn.microsoft.com/en-us/windows/win32/
+        // fileio/naming-a-file).
+        "COM\xC2\xB9", "COM\xC2\xB2", "COM\xC2\xB3",
+        "LPT\xC2\xB9", "LPT\xC2\xB2", "LPT\xC2\xB3",
     };
     for (const auto &r : reserved) {
         if (upper == r) return true;
@@ -424,10 +432,11 @@ isConformantName(std::string_view name)
 bool
 hasSuspiciousTraits(std::string_view name)
 {
-    // Suspicious symbols: `<>:\|?*` and backslash (NTFS ADS, shell
-    // globs, CLI options).
+    // Suspicious symbols: `<>:\"|?*` and backslash - the characters
+    // Windows reserves in file names (NTFS ADS, shell globs, CLI
+    // options; learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file).
     for (unsigned char c : name) {
-        if (c < 0x80u && memchr("<>:\\|?*", c, 7) != nullptr) return true;
+        if (c < 0x80u && memchr("<>:\\|?*\"", c, 8) != nullptr) return true;
     }
     for (std::string_view comp : splitPathComponents(name)) {
         if (comp.empty()) continue;
@@ -461,8 +470,8 @@ repairFilename(std::string_view name)
             pos += ch.length;
         } else {
             char32_t cp = ch.codepoint;
-            bool suspicious_symbol = cp == '<' || cp == '>' || cp == ':' || cp == '\\'
-                                  || cp == '|' || cp == '?' || cp == '*';
+            bool suspicious_symbol = cp == '<' || cp == '>' || cp == ':' || cp == '"'
+                                  || cp == '\\' || cp == '|' || cp == '?' || cp == '*';
             if (!suspicious_symbol)
                 cleaned.append(name.data() + pos, ch.length);
             pos += ch.length;
@@ -630,30 +639,43 @@ filenameDedupKey(std::string_view name)
 std::string
 deduplicateFilename(std::map<std::string, size_t>& seen, const std::string& name)
 {
-    // Extension: last '.' not at position 0, at most 15 chars, no '/' after
-    // it (the name should be pre-sanitized, but be defensive).
-    std::string_view stem = name;
+    // With ALLOW_PATHNAMES the name may be a relative path. The extension
+    // scan and the " (N)" suffix must only ever touch the final component:
+    // a dot in a parent directory ("dir.v1/report") is not an extension,
+    // and renaming the directory would break the path layout.
+    std::string_view parent;
+    std::string_view base = name;
+    if (size_t slash = name.find_last_of('/'); slash != std::string_view::npos) {
+        parent = std::string_view(name).substr(0, slash + 1);  // keep the trailing '/'
+        base = std::string_view(name).substr(slash + 1);
+    }
+
+    // Extension of the basename: last '.' not at position 0, at most 15
+    // chars (the name should be pre-sanitized, but be defensive).
+    std::string_view stem = base;
     std::string_view ext;
-    if (size_t dot = name.find_last_of('.');
-        dot != std::string::npos && dot > 0 && name.size() - dot <= 16) {
-        stem = std::string_view(name).substr(0, dot);
-        ext = std::string_view(name).substr(dot);
+    if (size_t dot = base.find_last_of('.');
+        dot != std::string::npos && dot > 0 && base.size() - dot <= 16) {
+        stem = base.substr(0, dot);
+        ext = base.substr(dot);
     }
 
     std::string key = filenameDedupKey(name);
     auto [it, inserted] = seen.emplace(key, 1);
     if (inserted) return name;
 
-    // Clash: append " (N)" before the extension, truncating the stem if
-    // needed so the result fits in 255 bytes without splitting a UTF-8
-    // codepoint.
+    // Clash: append " (N)" before the extension, truncating the basename
+    // stem if needed so the BASENAME fits in 255 bytes without splitting a
+    // UTF-8 codepoint (the filesystem limit is per component; the parent
+    // path is left untouched).
     for (;;) {
         size_t n = it->second++;
         std::string suffix = " (" + std::to_string(n) + ")";
         size_t max_stem = 255 - suffix.size() - ext.size();
         std::string_view keep = truncateUtf8(stem, max_stem);
         std::string candidate;
-        candidate.reserve(keep.size() + suffix.size() + ext.size());
+        candidate.reserve(parent.size() + keep.size() + suffix.size() + ext.size());
+        candidate.append(parent.data(), parent.size());
         candidate.append(keep.data(), keep.size());
         candidate.append(suffix);
         candidate.append(ext.data(), ext.size());
@@ -674,6 +696,11 @@ uniqueExtractedFilename(std::map<std::string, size_t>& seen, const std::string& 
     for (;;) {
         std::error_code ec;
         std::filesystem::path probe = base_dir / std::filesystem::path(encodeName(candidate));
+        // The probe is advisory only - the sinks enforce exclusivity at
+        // creation time (std::ios::noreplace). In particular a dangling
+        // symlink is invisible here (exists() follows links, so the entry
+        // looks absent): such a name reaches the sink and its exclusive,
+        // no-follow open fails the extraction instead of following the link.
         if (!std::filesystem::exists(probe, ec) || ec) return candidate;
         // The name collides on this filesystem even after the in-memory
         // dedup - byte-different names fold together (NFC/NFD on APFS,
