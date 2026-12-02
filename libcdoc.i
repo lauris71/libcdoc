@@ -688,7 +688,33 @@ static std::vector<unsigned char> SWIG_JavaArrayToVectorUnsignedChar(JNIEnv *jen
 %include "Lock.h"
 %include "Configuration.h"
 %include "CryptoBackend.h"
+#ifdef SWIGJAVA
+// The auto-generated wrapper for the static checkProxyCredentials would
+// use `this.getLastErrorStr()`, which does not compile in a static
+// context. Disable it and add the method by hand instead: it reports with
+// the class's static getErrorStr(), while the instance methods keep the
+// richer this.getLastErrorStr() reporting from the generic typemap.
+%ignore libcdoc::NetworkBackend::checkProxyCredentials;
+
+%typemap(javacode) libcdoc::NetworkBackend %{
+  public static long checkProxyCredentials(ProxyCredentials credentials) throws CDocException {
+    long result = CDoc.checkProxyCredentialsRaw(credentials);
+    if (result < 0) throw new CDocException((int) result, getErrorStr(result));
+    return result;
+  }
+%}
+#endif
 %include "NetworkBackend.h"
+#ifdef SWIGJAVA
+// Java-side bridge for the hand-written checkProxyCredentials above. It
+// returns the raw error code as int64_t so the generic result_t javaout
+// typemap (which references `this`) is not applied to it.
+%inline %{
+int64_t checkProxyCredentialsRaw(const libcdoc::NetworkBackend::ProxyCredentials& cred) {
+    return libcdoc::NetworkBackend::checkProxyCredentials(cred);
+}
+%}
+#endif
 %include "PKCS11Backend.h"
 %include "Logger.h"
 
