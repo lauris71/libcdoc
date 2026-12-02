@@ -665,13 +665,23 @@ deduplicateFilename(std::map<std::string, size_t>& seen, const std::string& name
     if (inserted) return name;
 
     // Clash: append " (N)" before the extension, truncating the basename
-    // stem if needed so the BASENAME fits in 255 bytes without splitting a
-    // UTF-8 codepoint (the filesystem limit is per component; the parent
-    // path is left untouched).
+    // stem to fit BOTH limits without splitting a UTF-8 codepoint: 255
+    // bytes per path component (filesystem) and 1000 bytes for the whole
+    // entry name (spec). The parent path is left untouched - but the
+    // spec limit is the harder requirement, since the writer rejects
+    // over-long entries, so a duplicate name that is already at the limit
+    // must not grow past it.
     for (;;) {
         size_t n = it->second++;
         std::string suffix = " (" + std::to_string(n) + ")";
         size_t max_stem = 255 - suffix.size() - ext.size();
+        size_t overhead = parent.size() + suffix.size() + ext.size();
+        if (overhead < 1000) {
+            size_t whole_budget = 1000 - overhead;
+            if (whole_budget < max_stem) max_stem = whole_budget;
+        } else {
+            max_stem = 0;
+        }
         std::string_view keep = truncateUtf8(stem, max_stem);
         std::string candidate;
         candidate.reserve(parent.size() + keep.size() + suffix.size() + ext.size());
@@ -679,6 +689,16 @@ deduplicateFilename(std::map<std::string, size_t>& seen, const std::string& name
         candidate.append(keep.data(), keep.size());
         candidate.append(suffix);
         candidate.append(ext.data(), ext.size());
+        // Extreme fallback: the parent path alone leaves no room for any
+        // suffix (no legal rename exists in that directory). Cap the whole
+        // name like repairFilename() does - this only ever trims the
+        // suffix side first, keeping the directory intact.
+        if (candidate.size() > 1000) {
+            candidate = truncateUtf8(candidate, 1000);
+            while (!candidate.empty() &&
+                   (candidate.back() == '/' || candidate.back() == '.' || candidate.back() == ' '))
+                candidate.pop_back();
+        }
         std::string ckey = filenameDedupKey(candidate);
         auto [cit, cinserted] = seen.emplace(ckey, 1);
         if (cinserted) return candidate;

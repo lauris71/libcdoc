@@ -5,6 +5,7 @@
 #include "CDocReader.h"
 #include "CDoc2.h"
 #include "Crypto.h"
+#include "ExclusiveFile.h"
 #include "Io.h"
 #include "Lock.h"
 #include "NetworkBackend.h"
@@ -619,19 +620,22 @@ int CDocCipher::Decrypt(const unique_ptr<CDocReader>& rdr, unsigned int lock_idx
 
         // Defence in depth: ensure the lexically-resolved target stays
         // under base_path, even if a previously-extracted entry placed a
-        // symlink there.
+        // symlink there. All three failures are the same path-confinement
+        // gate as the escape rejection below and must route through
+        // finish_with(): the payload integrity verdict still has to run
+        // (CDOC2 §5.3.2) and the run's output is removed on abort.
         std::error_code ec;
         filesystem::path canonicalBase = filesystem::weakly_canonical(base_path, ec);
         if (ec) {
             LOG_ERROR("Cannot canonicalise base path {}: {}",
                       base_path.string(), ec.message());
-            return 1;
+            return finish_with(libcdoc::DATA_FORMAT_ERROR);
         }
         filesystem::path canonicalTarget = filesystem::weakly_canonical(fpath, ec);
         if (ec) {
             LOG_ERROR("Cannot canonicalise target path {}: {}",
                       fpath.string(), ec.message());
-            return 1;
+            return finish_with(libcdoc::DATA_FORMAT_ERROR);
         }
         if (canonicalTarget.parent_path() != canonicalBase) {
             LOG_ERROR("Refusing entry '{}': target {} escapes base {}",
@@ -784,6 +788,10 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
     };
 
     unique_ptr<CDocWriter> wrtr(CDocWriter::createWriter(conf.cdocVersion, conf.out, &conf, &crypto, &network));
+    if (!wrtr) {
+        LOG_ERROR("Cannot create writer");
+        return 1;
+    }
 
     // Begin
     // N18: the FMK is key material; store it in a SecureTarget (self-cleaning)
@@ -818,7 +826,10 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
     result = wrtr->beginEncryption();
     if (result != libcdoc::OK) {
         LOG_ERROR("Error starting encryption: {} {}", result, wrtr->getLastErrorStr());
-        return 1;
+        // Decryption has already started: route through finish_with() so
+        // the payload integrity verdict still runs and takes precedence
+        // (CDOC2 §5.3.2).
+        return finish_with(result);
     }
 
     std::string name;

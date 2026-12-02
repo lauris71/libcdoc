@@ -3,8 +3,6 @@
 
 #pragma once
 
-#include <cdoc/CDoc.h>
-
 #include <filesystem>
 #include <fstream>
 
@@ -27,6 +25,9 @@
 
 namespace libcdoc {
 
+// Library-private (not installed, not exported): the extraction sinks hold
+// it behind a pointer so its layout never leaks into the public ABI.
+
 /**
  * @brief Output file created exclusively and without following symlinks
  *
@@ -40,7 +41,7 @@ namespace libcdoc {
  *
  * Mirrors the std::ofstream surface used by the extraction sinks.
  */
-class CDOC_EXPORT ExclusiveOutputFile {
+class ExclusiveOutputFile {
 public:
     ExclusiveOutputFile() = default;
     ~ExclusiveOutputFile() { close(); }

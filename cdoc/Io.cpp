@@ -3,6 +3,7 @@
 
 #include "Io.h"
 
+#include "ExclusiveFile.h"
 #include "Utils.h"
 
 #include <array>
@@ -86,9 +87,33 @@ OStreamConsumer::OStreamConsumer(const std::string& path)
 {
 }
 
+FileListConsumer::FileListConsumer(const std::string& base_path)
+    : ofs(std::make_unique<ExclusiveOutputFile>())
+{
+    base = base_path;
+}
+
+FileListConsumer::~FileListConsumer() = default;
+
+result_t FileListConsumer::write(const uint8_t *src, size_t size) noexcept try {
+    ofs->write((const char *) src, size);
+    return (ofs->bad()) ? OUTPUT_STREAM_ERROR : size;
+} catch(...) {
+    return OUTPUT_STREAM_ERROR;
+}
+
+result_t FileListConsumer::close() noexcept {
+    ofs->close();
+    return (ofs->bad()) ? OUTPUT_STREAM_ERROR : OK;
+}
+
+bool FileListConsumer::isError() noexcept {
+    return ofs->bad();
+}
+
 result_t FileListConsumer::open(const std::string &name, int64_t size) {
-    if (ofs.is_open()) {
-        ofs.close();
+    if (ofs->is_open()) {
+        ofs->close();
     }
 
     // The file name comes from inside the (encrypted) container and is
@@ -146,7 +171,7 @@ result_t FileListConsumer::open(const std::string &name, int64_t size) {
     // never overwrites, so a refused open (name occupied after all: race or
     // planted link) fails the whole extraction instead of guessing another
     // name.
-    if (!ofs.open(target)) {
+    if (!ofs->open(target)) {
         LOG_ERROR("FileListConsumer::open: cannot exclusively create {} "
                   "(occupied or not writable)", target.string());
         return OUTPUT_STREAM_ERROR;
@@ -157,7 +182,7 @@ result_t FileListConsumer::open(const std::string &name, int64_t size) {
 
 void FileListConsumer::removeCreated()
 {
-    ofs.close();
+    ofs->close();
     // Delete-on-abort (CDOC2 spec §5.3.2), newest first.
     for (auto it = _created.rbegin(); it != _created.rend(); ++it) {
         std::error_code ec;

@@ -12,6 +12,7 @@
 #include <CryptoBackend.h>
 #include <DDocReader.h>
 #include <DDocWriter.h>
+#include <ExclusiveFile.h>
 #include <Lock.h>
 #include <NetworkBackend.h>
 #include <Recipient.h>
@@ -1467,6 +1468,25 @@ BOOST_FIXTURE_TEST_CASE(CipherSinkRejectsDanglingSymlink, FixtureBase)
         BOOST_REQUIRE(!fs::is_symlink(out / "a.txt"));
         BOOST_CHECK_EQUAL(fs::file_size(out / "a.txt"), 512u);
     }
+    {
+        // A *live* symlink to a file outside the destination resolves to a
+        // target that escapes base: the path-confinement gate rejects it
+        // (through finish_with(), so the verdict still runs) before the
+        // overwrite remove, and the outside file is never touched.
+        fs::path out = root / "out3";
+        fs::create_directories(out);
+        fs::path target = fs::absolute(root / "dangling-symlink-cli-TARGET3.txt");
+        std::ofstream(target, std::ios::binary) << "keep";
+        fs::create_symlink(target, out / "a.txt");
+        libcdoc::ToolConf conf;
+        conf.input_files = {containerPath};
+        conf.out = out.string();
+        conf.allow_overwrite = true;
+        libcdoc::CDocCipher cipher;
+        BOOST_CHECK_EQUAL(cipher.Decrypt(conf, dec), libcdoc::DATA_FORMAT_ERROR);
+        BOOST_CHECK(fs::is_symlink(out / "a.txt"));
+        BOOST_CHECK_EQUAL(fs::file_size(target), 4u);
+    }
     fs::remove_all(root);
 }
 
@@ -1570,6 +1590,45 @@ BOOST_AUTO_TEST_CASE(RetryDoesNotReuseIntegrityVerdict)
     container[container.size() - 20] ^= 0xff;
     BOOST_REQUIRE_EQUAL(rdr->beginDecryption(fmk), libcdoc::OK);
     BOOST_CHECK_EQUAL(rdr->finishDecryption(), libcdoc::HASH_MISMATCH);
+}
+
+// CLI error-path report: every exit after beginDecryption() must run the
+// payload integrity verdict via finish_with() - including when the
+// re-encryption writer fails to start. Otherwise a tampered payload's
+// HASH_MISMATCH is masked by the local writer error.
+BOOST_FIXTURE_TEST_CASE(ReEncryptWriterFailureStillReportsIntegrity, FixtureBase)
+{
+    std::vector<uint8_t> container = buildRawContainer({"a.txt"});
+    BOOST_REQUIRE(container.size() > 64);
+    container[container.size() - 20] ^= 0xff;   // corrupt the payload
+
+    fs::path root = tmpDataPath / "reencrypt-verify";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    std::string containerPath = (root / "t.cdoc").string();
+    std::ofstream(containerPath, std::ios::binary)
+        .write((const char*) container.data(), (std::streamsize) container.size());
+
+    libcdoc::ToolConf conf;
+    conf.input_files = {containerPath};
+    conf.out = (root / "out.cdoc").string();
+
+    libcdoc::RcptInfo dec_info;
+    dec_info.type = libcdoc::RcptInfo::LOCK;
+    dec_info.label = "test";
+    dec_info.secret = std::string("test-password");   // matches TestCrypto in buildRawContainer
+    dec_info.lock_idx = 0;
+    std::vector<libcdoc::RcptInfo> enc_info(1);
+    enc_info[0].type = libcdoc::RcptInfo::PASSWORD;
+    enc_info[0].label = "test";
+    // No encryption-side secret: the writer fails while building the
+    // header in beginEncryption() - after the reader has already started.
+
+    libcdoc::CDocCipher cipher;
+    // The integrity verdict is the main error (CDOC2 §5.3.2) even though
+    // the writer-side failure came first.
+    BOOST_CHECK_EQUAL(cipher.ReEncrypt(conf, dec_info, enc_info), libcdoc::HASH_MISMATCH);
+    fs::remove_all(root);
 }
 
 // filename-report #4: the bulk decrypt() path (used by DigiDoc4) must
@@ -3141,6 +3200,39 @@ BOOST_AUTO_TEST_CASE(DeduplicateFilenameCapsBasenameOnly)
     std::string renamed_base = renamed.substr(parent.size());
     BOOST_CHECK_LE(renamed_base.size(), 255u);               // cap is per component
     BOOST_CHECK(libcdoc::isValidUtf8(renamed));
+}
+
+BOOST_AUTO_TEST_CASE(DeduplicateFilenameRespectsWholeNameLimit)
+{
+    // The " (N)" suffix must respect BOTH caps: 255 bytes per component
+    // and 1000 bytes for the whole entry name. A duplicate path already at
+    // the spec limit may not grow past it - --allow-pathnames encryption
+    // and --safe re-encryption feed these names to the writer, which
+    // rejects over-long entries.
+    std::map<std::string, size_t> seen;
+    std::string parent(900, 'p');
+    parent += '/';
+    std::string name = parent + std::string(95, 'a') + ".txt";   // 1000 bytes
+    BOOST_REQUIRE_EQUAL(name.size(), 1000u);
+    BOOST_CHECK_EQUAL(libcdoc::deduplicateFilename(seen, name), name);
+    std::string renamed = libcdoc::deduplicateFilename(seen, name);
+    BOOST_CHECK_LE(renamed.size(), 1000u);
+    BOOST_CHECK(renamed.starts_with(parent));                // directory untouched
+    BOOST_CHECK(renamed.ends_with(".txt"));
+    BOOST_CHECK(renamed != name);
+
+    // Extreme case: the parent leaves no room for any suffix. The result
+    // is still capped at the spec limit (the whole-name cap trims the
+    // suffix side first) and stays a sibling in the same directory.
+    std::map<std::string, size_t> seen2;
+    std::string parent2(996, 'q');
+    parent2 += '/';
+    std::string name2 = parent2 + "x";
+    BOOST_CHECK_EQUAL(libcdoc::deduplicateFilename(seen2, name2), name2);
+    std::string renamed2 = libcdoc::deduplicateFilename(seen2, name2);
+    BOOST_CHECK_LE(renamed2.size(), 1000u);
+    BOOST_CHECK(renamed2.starts_with(parent2));
+    BOOST_CHECK(renamed2 != name2);
 }
 
 BOOST_AUTO_TEST_CASE(FilenameDedupKeyFoldsAsciiCase)

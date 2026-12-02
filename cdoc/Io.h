@@ -5,18 +5,19 @@
 #define __IO_H__
 
 #include <cdoc/CDoc.h>
-#include <cdoc/ExclusiveFile.h>
 
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <unordered_set>
 #include <vector>
 
 namespace libcdoc {
 
 struct DataSource;
+class ExclusiveOutputFile;
 
 /**
  * @brief The DataConsumer class
@@ -289,22 +290,12 @@ protected:
 };
 
 struct CDOC_EXPORT FileListConsumer : public MultiDataConsumer {
-    FileListConsumer(const std::string& base_path) {
-		base = base_path;
-	}
-    result_t write(const uint8_t *src, size_t size) noexcept final try {
-		ofs.write((const char *) src, size);
-		return (ofs.bad()) ? OUTPUT_STREAM_ERROR : size;
-    } catch(...) {
-        return OUTPUT_STREAM_ERROR;
-	}
-    result_t close() noexcept final {
-		ofs.close();
-        return (ofs.bad()) ? OUTPUT_STREAM_ERROR : OK;
-	}
-    bool isError() noexcept final {
-		return ofs.bad();
-	}
+    FileListConsumer(const std::string& base_path);
+    ~FileListConsumer() override;
+
+    result_t write(const uint8_t *src, size_t size) noexcept final;
+    result_t close() noexcept final;
+    bool isError() noexcept final;
     result_t open(const std::string &name, int64_t size) final;
 
     /**
@@ -318,7 +309,13 @@ struct CDOC_EXPORT FileListConsumer : public MultiDataConsumer {
 
 protected:
 	std::filesystem::path base;
-	ExclusiveOutputFile ofs;
+    // Pimpl: ExclusiveFile.h is library-private (not in PUBLIC_HEADERS),
+    // and the writer's layout depends on the standard library capabilities
+    // of the *library* build (std::ios::noreplace availability). Holding it
+    // by value would make sizeof(FileListConsumer) depend on the consumer's
+    // own compiler settings and break the ABI; a pointer keeps this public
+    // layout fixed.
+	std::unique_ptr<ExclusiveOutputFile> ofs;
     // Case-folded dedup keys of all opened names; clashes are renamed.
     std::map<std::string, size_t> _names;
     // Files created during this run, in creation order (for removeCreated).
