@@ -36,6 +36,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Locale;
+
 import javax.crypto.KeyAgreement;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
@@ -483,7 +485,7 @@ public class CDocTool {
         String stem = (dot > 0) ? entry.substring(0, dot) : entry;
         String ext = (dot > 0) ? entry.substring(dot) : "";
         String candidate = entry;
-        for (int n = 1; !used.add(candidate.toLowerCase()); n++) {
+        for (int n = 1; !used.add(candidate.toLowerCase(Locale.ROOT)); n++) {
             candidate = stem + " (" + n + ")" + ext;
         }
         return candidate;

@@ -706,6 +706,12 @@ BOOST_FIXTURE_TEST_CASE(UniqueExtractedFilenameProbesDisk, FixtureBase)
     created.push_back(dir / "x.txt");
     BOOST_CHECK_EQUAL(libcdoc::uniqueExtractedFilename(seen3, "x.txt", dir, true, created),
                       "x (1).txt");
+    // Repeated disk collisions increment the counter on the original name
+    // instead of stacking suffixes: "x (2).txt", not "x (1) (1).txt".
+    std::ofstream(dir / "x (1).txt") << "old1";
+    std::map<std::string, size_t> seen4;
+    BOOST_CHECK_EQUAL(libcdoc::uniqueExtractedFilename(seen4, "x.txt", dir, false, created),
+                      "x (2).txt");
     fs::remove_all(dir);
 }
 
@@ -1628,6 +1634,42 @@ BOOST_FIXTURE_TEST_CASE(ReEncryptWriterFailureStillReportsIntegrity, FixtureBase
     // The integrity verdict is the main error (CDOC2 §5.3.2) even though
     // the writer-side failure came first.
     BOOST_CHECK_EQUAL(cipher.ReEncrypt(conf, dec_info, enc_info), libcdoc::HASH_MISMATCH);
+    // The aborted re-encryption must not leave a partial container behind.
+    BOOST_CHECK(!fs::exists(root / "out.cdoc"));
+    fs::remove_all(root);
+}
+
+// An aborted re-encryption removes the partial output container (the
+// delete-on-abort rule of CDOC2 §5.3.2 applied to the output side).
+BOOST_FIXTURE_TEST_CASE(ReEncryptNameAbortRemovesPartialOutput, FixtureBase)
+{
+    std::vector<uint8_t> container = buildRawContainer({"x\x01y.txt", "b.txt"});
+    fs::path root = tmpDataPath / "reencrypt-abort";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    std::string containerPath = (root / "t.cdoc").string();
+    std::ofstream(containerPath, std::ios::binary)
+        .write((const char*) container.data(), (std::streamsize) container.size());
+
+    libcdoc::ToolConf conf;
+    conf.input_files = {containerPath};
+    conf.out = (root / "out.cdoc").string();
+
+    libcdoc::RcptInfo dec_info;
+    dec_info.type = libcdoc::RcptInfo::LOCK;
+    dec_info.label = "test";
+    dec_info.secret = std::string("test-password");   // matches TestCrypto in buildRawContainer
+    dec_info.lock_idx = 0;
+    std::vector<libcdoc::RcptInfo> enc_info(1);
+    enc_info[0].type = libcdoc::RcptInfo::PASSWORD;
+    enc_info[0].label = "test";
+    enc_info[0].secret = std::string("test-password");
+
+    libcdoc::CDocCipher cipher;
+    // Strict mode (default): the non-conformant name aborts the run, and
+    // the partial output container is removed instead of left behind.
+    BOOST_CHECK_EQUAL(cipher.ReEncrypt(conf, dec_info, enc_info), libcdoc::DATA_FORMAT_ERROR);
+    BOOST_CHECK(!fs::exists(root / "out.cdoc"));
     fs::remove_all(root);
 }
 
@@ -3088,6 +3130,9 @@ BOOST_AUTO_TEST_CASE(RepairIsIdempotentAndAlwaysClean)
         "a/../b", "a//b", "a/b/", "a<b>:c?d|e*f", "a\"b", "a\\b",
         "CON", "con.txt", "COM1", "COM\xC2\xB9.txt", " . -x. ", "a\tb", "a\x80\xFF" "z", ".bashrc", "..x",
         "a\xE2\x80\xAE" "b", "\xEF\xBF\xBE", "unnamed",
+        // Edge fixups must run to a fixpoint: hyphen stripping can expose
+        // whitespace or a dot, whitespace trimming can expose a hyphen.
+        "- .bashrc", "- - x", "-.txt", " -x", ". -x", "- -- . -",
     };
     for (const char *raw : nasty) {
         std::string name(raw);

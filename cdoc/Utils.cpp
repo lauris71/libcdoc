@@ -488,8 +488,20 @@ repairFilename(std::string_view name)
             if (!parts.empty()) parts.pop_back();
             continue;
         }
-        comp = trimFilenameEdges(comp);
-        while (!comp.empty() && comp.front() == '-') comp.remove_prefix(1);
+        // Leading-edge fixups to a fixpoint: trimming whitespace can
+        // expose a hyphen run ("- x") and stripping hyphens can expose
+        // whitespace or a dot ("- .bashrc"), so the two must alternate
+        // until the front is stable - otherwise the hidden-name repair
+        // below would miss an exposed dot and the result would not be
+        // idempotent. Each pass strictly shrinks the component, so this
+        // terminates.
+        for (;;) {
+            size_t before = comp.size();
+            comp = trimFilenameEdges(comp);
+            while (!comp.empty() && comp.front() == '-') comp.remove_prefix(1);
+            comp = trimFilenameEdges(comp);
+            if (comp.size() == before) break;
+        }
         if (comp.empty()) continue;
         // Modifications below need owned storage (comp is a view into
         // cleaned); keep it alive for the rest of the iteration.
@@ -735,7 +747,11 @@ uniqueExtractedFilename(std::map<std::string, size_t>& seen, const std::string& 
             }
         }
         if (!created_here && allow_overwrite) return candidate;
-        candidate = deduplicateFilename(seen, candidate);
+        // Retry from the ORIGINAL name, not the colliding candidate: the
+        // dedup counter on the original key keeps incrementing, giving
+        // "name (2).txt", "name (3).txt", ... instead of stacking
+        // suffixes ("name (1) (1).txt").
+        candidate = deduplicateFilename(seen, name);
     }
 }
 

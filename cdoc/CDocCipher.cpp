@@ -793,6 +793,23 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
         return 1;
     }
 
+    // From here on the output file exists (createWriter created/truncated
+    // it). Every failure exit must destroy the writer and remove the
+    // partial container - an aborted re-encryption must not leave a
+    // truncated but valid-looking file behind (the delete-on-abort rule of
+    // CDOC2 §5.3.2 applied to the output side, cf. Decrypt).
+    auto abort_with = [&](int ret) -> int {
+        wrtr.reset();
+        // Never remove the input container when the caller passed the same
+        // path as the output: its content was already truncated at writer
+        // creation, but the file is the user's input.
+        if (conf.out == conf.input_files[0]) return ret;
+        std::error_code ec;
+        if (!filesystem::remove(filesystem::path(libcdoc::encodeName(conf.out)), ec) && ec)
+            LOG_WARN("Cannot remove partial output {}: {}", conf.out, ec.message());
+        return ret;
+    };
+
     // Begin
     // N18: the FMK is key material; store it in a SecureTarget (self-cleaning)
     // and explicitly cleanse after the reader has consumed it.
@@ -802,13 +819,13 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
     LOG_DBG("Got FMK");
     if (result != libcdoc::OK) {
         LOG_ERROR("Error on extracting FMK: {} {}", result, rdr->getLastErrorStr());
-        return 1;
+        return abort_with(1);
     }
     for (const libcdoc::Recipient& rcpt : rcpts) {
         int64_t result = wrtr->addRecipient(rcpt);
         if (result != libcdoc::OK) {
             LOG_ERROR("Error adding recipient: {} {}", result, wrtr->getLastErrorStr());
-            return 1;
+            return abort_with(1);
         }
     }
 
@@ -817,7 +834,7 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
     fmk.cleanse();
     if (result != libcdoc::OK) {
         LOG_ERROR("Error while decrypting files: {} {}", result, rdr->getLastErrorStr());
-        return 1;
+        return abort_with(1);
     }
 
     /* Now switch to encryption */
@@ -829,7 +846,7 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
         // Decryption has already started: route through finish_with() so
         // the payload integrity verdict still runs and takes precedence
         // (CDOC2 §5.3.2).
-        return finish_with(result);
+        return abort_with(finish_with(result));
     }
 
     std::string name;
@@ -840,7 +857,7 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
         result = wrtr->addFile(name, size);
         if (result != libcdoc::OK) {
             LOG_ERROR("Error adding file: {} {}", result, wrtr->getLastErrorStr());
-            return finish_with(result);
+            return abort_with(finish_with(result));
         }
         int64_t n_copied = 0;
         while (n_copied < size) {
@@ -849,33 +866,33 @@ CDocCipher::ReEncrypt(ToolConf& conf, RcptInfo& dec_info, std::vector<libcdoc::R
             int64_t n_read = rdr->readData(b, n_to_read);
             if (n_read < 0) {
                 LOG_ERROR("Cannot read {} from container: {}", name, rdr->getLastErrorStr());
-                return finish_with(n_read);
+                return abort_with(finish_with(n_read));
             } else if (n_read == 0) {
                 break;
             }
             int64_t nbytes = wrtr->writeData(b, n_read);
             if (nbytes < 0) {
                 LOG_ERROR("Error writing data: {} {}", result, wrtr->getLastErrorStr());
-                return finish_with(nbytes);
+                return abort_with(finish_with(nbytes));
             }
             n_copied += n_read;
         }
         if (n_copied != size) {
             LOG_ERROR("Cannot extract full {}: {}", name, rdr->getLastErrorStr());
-            return finish_with(libcdoc::IO_ERROR);
-        }        
+            return abort_with(finish_with(libcdoc::IO_ERROR));
+        }
         result = rdr->nextFile(name, size);
     }
     if (result != libcdoc::END_OF_STREAM) {
         LOG_ERROR("Error while decrypting files: {} {}", result, rdr->getLastErrorStr());
-        return finish_with(result);
+        return abort_with(finish_with(result));
     }
     if (int rv = finish_with(libcdoc::OK); rv != 0)
-        return rv;
+        return abort_with(rv);
     result = wrtr->finishEncryption();
     if (result != libcdoc::OK) {
         LOG_ERROR("Error finalizing encryption: ({}) {}", result, wrtr->getLastErrorStr());
-        return 1;
+        return abort_with(1);
     }
     return 0;
 }
