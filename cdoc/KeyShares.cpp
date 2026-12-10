@@ -14,9 +14,6 @@
 #define OPENSSL_SUPPRESS_DEPRECATED
 #include <openssl/sha.h>
 
-#define CPPHTTPLIB_OPENSSL_SUPPORT
-#include "httplib.h"
-
 #include <algorithm>
 #include <cctype>
 #include <chrono>
