@@ -159,7 +159,7 @@ re-encrypt a container with non-conformant names into a conformant one.
 
 - writers accept/reject only, in both push (`addFile`) and pull (`encrypt`)
   entry paths — sanitize names with `libcdoc::repairFilename()` before storing
-  if your input may be untrusted
+  if your input may be untrusted. Include `<cdoc/Filename.h>` for the C++ helpers.
 - `libcdoc::isConformantName()` / `libcdoc::hasSuspiciousTraits()` implement
   the two classes above; `repairFilename()` implements the repair table
 - readers share one policy engine (`applyFilenamePolicy`); the bulk

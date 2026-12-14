@@ -34,7 +34,8 @@ static File findSwigJavaDir(File root) {
     def candidates = [
         '../../build/macos/cdoc/java',
         '../../build/macos-debug/cdoc/java',
-        '../../build/ninja/cdoc/java',
+        '../../build/default/cdoc/java',
+        '../../build/vcpkg/cdoc/java',
         '../../build/linux/cdoc/java',
         '../../build/cdoc/java',
         '../../../build/cdoc/java',
@@ -66,7 +67,8 @@ static File findJniLibDir(File root) {
     def candidates = [
         '../../build/macos/cdoc',
         '../../build/macos-debug/cdoc',
-        '../../build/ninja/cdoc',
+        '../../build/default/cdoc',
+        '../../build/vcpkg/cdoc',
         '../../build/linux/cdoc',
         '../../build/cdoc',
         '../../../build/cdoc',

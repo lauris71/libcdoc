@@ -12,6 +12,7 @@ set(PUBLIC_HEADERS
     CDocWriter.h
     Configuration.h
     Exports.h
+    Filename.h
     Io.h
     Recipient.h
     Lock.h
@@ -46,6 +47,7 @@ add_library(cdoc
     Tar.cpp Tar.h
     TLSKey.cpp TLSKey.h
     ZStream.h
+    Filename.cpp
     # Internal
     Utils.cpp Utils.h
     CDoc1Reader.cpp CDoc1Reader.h
@@ -150,6 +152,9 @@ endforeach()
 
 if(SWIG_FOUND)
     include(${SWIG_USE_FILE})
+    if(NOT APPLE AND NOT WIN32)
+        add_link_options(LINKER:--exclude-libs,ALL)
+    endif()
     include_directories(${CMAKE_CURRENT_SOURCE_DIR})
     set_property(SOURCE ../libcdoc.i PROPERTY CPLUSPLUS ON)
     if(JAVA_INCLUDE_PATH)

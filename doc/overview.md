@@ -6,7 +6,7 @@ CDoc containers are utilized in Estonia for secure document exchange, especially
 
 ## Key Features
 
-- **Support for CDoc Versions**: Handles CDoc 1.0 and 1.1 formats (CDoc 1.0, CDoc 1.1) as well as CDoc 2.0 (CDoc 2.0 Specification).
+- **Support for CDoc Versions**: Handles CDoc 1.1 format (CDoc 1.1) as well as CDoc 2.0 (CDoc 2.0 Specification).
 - **Future-Proof Design**: Includes support for workflows based on current and upcoming standard changes (CDoc 2.0 Draft), ensuring compatibility with evolving requirements.
 - **Encryption Support**: Provides functionality for encrypting and decrypting documents securely, including both online and offline decryption workflows.
 - **Extended Encryption Schemes**: Supports password-based encryption/decryption schemes, Smart-ID/Mobile-ID based encryption and decryption, as well as ID-card/smartcard encryption and other additional hardware security tokens.

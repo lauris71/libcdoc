@@ -22,11 +22,10 @@ For more information refer [doc/intro.md](doc/intro.md) document.
 1. Install dependencies
 
         # Ubuntu
-        sudo apt install cmake libxml2-dev zlib1g-dev
+        sudo apt install cmake ninja-build libxml2-dev zlib1g-dev libssl-dev libflatbuffers-dev
         # Fedora
-        sudo dnf install cmake gcc-c++ libtool-ltdl-devel libxml2-devel openssl-devel zlib-devel
+        sudo dnf install cmake ninja-build gcc-c++ libxml2-devel openssl-devel zlib-devel flatbuffers-devel flatbuffers-compiler
 
-	* flatbuffers - required
 	* doxygen - Optional, for API documentation
 	* libboost-test-dev - Optional, for unit tests
 	* swig - Optional, for C# and Java bindings
@@ -37,17 +36,22 @@ For more information refer [doc/intro.md](doc/intro.md) document.
         git clone https://github.com/open-eid/libcdoc.git
         cd libcdoc
 
-3. Configure
+3. List the available CMake presets and configure the default build
 
-        cmake -B build -S .
+        cmake --list-presets
+        cmake --preset default
 
 4. Build
 
-        cmake --build build
+        cmake --build --preset default
 
-5. Install
+5. Run the unit tests (requires Boost.Test)
 
-        sudo cmake --build build --target install
+        ctest --preset default
+
+6. Install
+
+        sudo cmake --build --preset default --target install
 
 ### macOS
 
@@ -55,35 +59,53 @@ For more information refer [doc/intro.md](doc/intro.md) document.
 	* [XCode](https://developer.apple.com/xcode/) - For macOS/iOS development
 	* [CMake](https://cmake.org)
 	* [Homebrew](https://brew.sh)
+	* [vcpkg](https://vcpkg.io/)
 
 2. Fetch the source
 
         git clone https://github.com/open-eid/libcdoc.git
-        cd libdcdoc
+        cd libcdoc
 
-3. Install dependencies
+3. Install tools
 
-        brew install flatbuffers openssl opensc
+        brew install ninja
 
- 	* flatbuffers - Required
-	* openssl - Required, version 3.0.0 or later
-	* opensc - Optional, for smart-card operations
 	* doxygen - Optional, for API documentation
-	* boost - Optional, for unit tests
 	* swig - Optional, for C# and Java bindings
-	* openjdk - Optional, for Java bindings
+	* openjdk@21 - Optional, for Java bindings; the Java example's Gradle 8.9 does not run on
+	  the newer `openjdk`
+	* opensc - Optional, for smart-card operations
 
-4. Configure
+    vcpkg builds OpenSSL, FlatBuffers and Boost.Test; libxml2 and zlib come from the
+    macOS SDK.
 
-        cmake -B build -S .
+4. Configure the universal (arm64 and x86_64) build
+
+        export VCPKG_ROOT=/path/to/vcpkg
+        export JAVA_HOME=$(/usr/libexec/java_home -v 21)   # for the Java bindings
+        cmake --preset macos
+
+    The `iphoneos` and `iphonesimulator` presets build for iOS the same way.
 
 5. Build
 
-        cmake --build build
+        cmake --build --preset macos
 
-6. Install
+6. Run the unit tests
 
-        sudo cmake --build build --target install
+        ctest --preset macos
+
+7. Install into `out/install/macos`, or pass `-DCMAKE_INSTALL_PREFIX` in step 4
+
+        cmake --build --preset macos --target install
+
+For a quicker build for the current architecture only, use the Homebrew libraries
+and the `default` preset:
+
+    brew install ninja flatbuffers openssl boost
+    cmake --preset default -DOPENSSL_ROOT_DIR=$(brew --prefix openssl@3)
+    cmake --build --preset default
+    ctest --preset default
 
 ### Windows
 
@@ -118,3 +140,29 @@ For more information refer [doc/intro.md](doc/intro.md) document.
         .\build.ps1 -RunTests                # build and run the unit tests
         .\build.ps1 -installdir C:\libcdoc   # install after building
         .\build.ps1 -generator "Visual Studio 17 2022"   # use another CMake generator
+
+### Sanitizer builds
+
+Debug builds with AddressSanitizer (ASan) and UndefinedBehaviorSanitizer
+(UBSan) are available as CMake presets. They use the system or Homebrew
+dependencies, not vcpkg, and need the unit test dependencies (Boost.Test). Run
+them from the build tree only; do not install them over a regular build.
+
+* `sanitize` - Linux. ASan also detects memory leaks on Linux.
+* `sanitize-macos` - macOS, arm64 only. Apple clang does not support leak
+  detection, so this preset uses Homebrew LLVM (`brew install llvm`, expected
+  under `/opt/homebrew/opt/llvm`) and OpenSSL from `/opt/homebrew/opt/openssl@3`,
+  and enables leak detection in its test preset.
+
+Configure, build and test:
+
+    cmake --preset sanitize        # or sanitize-macos
+    cmake --build --preset sanitize --target unittests
+    ctest --preset sanitize
+
+The test presets stop on the first UBSan error and fail when ASan reports
+memory errors or leaks.
+
+If LLVM or OpenSSL is installed elsewhere, create a `CMakeUserPresets.json`
+preset that inherits `sanitize-macos` and sets `"environment": {"LLVM": "<llvm prefix>"}`
+or the `OPENSSL_ROOT_DIR` cache variable.
