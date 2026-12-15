@@ -20,14 +20,12 @@ target_link_libraries(unittests
     ZLIB::ZLIB
 )
 
-add_test(NAME runtest
-    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/unittests --build_info=YES --logger=HRF,all,stdout
+add_test(NAME unittests
+    COMMAND ${CMAKE_CURRENT_BINARY_DIR}/unittests --build_info=YES --report_level=no
     WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}/test
 )
 if(WIN32)
-    set_tests_properties(runtest PROPERTIES
+    set_tests_properties(unittests PROPERTIES
         ENVIRONMENT "PATH=$<TARGET_FILE_DIR:cdoc>;$ENV{PATH}"
     )
 endif()
-
-add_custom_target(check COMMAND ${CMAKE_CTEST_COMMAND} -C $<CONFIG> --output-on-failure DEPENDS unittests)

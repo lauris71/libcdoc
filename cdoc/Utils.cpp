@@ -85,24 +85,64 @@ timeToISO(time_t time)
 #endif
 }
 
+libcdoc::Utf8Char
+decodeUtf8Char(const uint8_t *data, size_t size)
+{
+    // Well-formed UTF-8 byte sequences per RFC 3629 / Unicode Standard 3.9
+    // (Table 3-7). In particular this rejects overlong encodings (e.g.
+    // 0xC0 0xAF for '/'), UTF-16 surrogate halves (U+D800..U+DFFF) and code
+    // points above U+10FFFF - all of which are ill-formed and can be used
+    // to bypass filters that decode differently.
+    Utf8Char ch;
+    if (size == 0) return ch;
+    const uint8_t *s = data;
+    if ((s[0] & 0x80) == 0x0) {
+        // 1-byte: U+0000..U+007F
+        ch.length = 1;
+        ch.codepoint = s[0];
+    } else if ((s[0] & 0xe0) == 0xc0) {
+        // 2-byte: U+0080..U+07FF; lead 0xC0/0xC1 would be overlong
+        if (s[0] < 0xc2 || size < 2 || (s[1] & 0xc0) != 0x80) return ch;
+        ch.length = 2;
+        ch.codepoint = (char32_t(s[0] & 0x1f) << 6) | char32_t(s[1] & 0x3f);
+    } else if ((s[0] & 0xf0) == 0xe0) {
+        // 3-byte: U+0800..U+FFFF
+        // E0 requires second byte A0..BF (overlong otherwise)
+        // ED requires second byte 80..9F (surrogates otherwise)
+        if (size < 3) return ch;
+        if (s[0] == 0xe0 && s[1] < 0xa0) return ch;
+        if (s[0] == 0xed && s[1] > 0x9f) return ch;
+        if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80) return ch;
+        ch.length = 3;
+        ch.codepoint = (char32_t(s[0] & 0x0f) << 12) | (char32_t(s[1] & 0x3f) << 6) | char32_t(s[2] & 0x3f);
+    } else if ((s[0] & 0xf8) == 0xf0) {
+        // 4-byte: U+10000..U+10FFFF
+        // F0 requires second byte 90..BF (overlong otherwise)
+        // F4 requires second byte 80..8F (above U+10FFFF otherwise)
+        // F5..F7 are always invalid
+        if (size < 4) return ch;
+        if (s[0] == 0xf0 && s[1] < 0x90) return ch;
+        if (s[0] > 0xf4) return ch;
+        if (s[0] == 0xf4 && s[1] > 0x8f) return ch;
+        if ((s[1] & 0xc0) != 0x80 || (s[2] & 0xc0) != 0x80 || (s[3] & 0xc0) != 0x80) return ch;
+        ch.length = 4;
+        ch.codepoint = (char32_t(s[0] & 0x07) << 18) | (char32_t(s[1] & 0x3f) << 12)
+                     | (char32_t(s[2] & 0x3f) << 6) | char32_t(s[3] & 0x3f);
+    }
+    // else: 0x80..0xBF as lead (lone continuation byte), 0xF8..0xFF:
+    // not a lead byte of any sequence; return invalid.
+    return ch;
+}
+
 bool
-isValidUtf8 (std::string str)
+isValidUtf8 (std::string_view str)
 {
     const uint8_t *s = (const uint8_t *) str.data();
-    const uint8_t *e = s + str.size();
-    while (s < e) {
-        size_t s_len = e - s;
-        if ((s[0] & 0x80) == 0x0) {
-            s += 1;
-        } else if (((s[0] & 0xe0) == 0xc0) && (s_len >= 2) && ((s[1] & 0xc0) == 0x80)) {
-            s += 2;
-        } else if (((*s & 0xf0) == 0xe0) && (s_len >= 3) && ((s[1] & 0xc0) == 0x80) && ((s[2] & 0xc0) == 0x80)) {
-            s += 3;
-        } else if (((*s & 0xf8) == 0xf0) && (s_len >= 4) && ((s[1] & 0xc0) == 0x80) && ((s[2] & 0xc0) == 0x80) && ((s[3] & 0xc0) == 0x80)) {
-            s += 4;
-        } else {
-            return false;
-        }
+    size_t pos = 0;
+    while (pos < str.size()) {
+        Utf8Char ch = decodeUtf8Char(s + pos, str.size() - pos);
+        if (!ch.valid()) return false;
+        pos += ch.length;
     }
 	return true;
 }
@@ -242,105 +282,140 @@ urlEncodeComponent(std::string_view value)
     return out;
 }
 
+std::string_view
+baseNameOf(std::string_view path)
+{
+    // Split on BOTH '/' and '\\' on every platform: an attacker who crafts
+    // a Windows-style path on Linux is still trying to escape, and vice
+    // versa. Always take the last non-empty component.
+    size_t last_sep = path.find_last_of("\\/");
+    return (last_sep == std::string_view::npos) ? path : path.substr(last_sep + 1);
+}
+
+std::string_view
+trimFilenameEdges(std::string_view component)
+{
+    while (!component.empty() && (component.back() == '.' || component.back() == ' '))
+        component.remove_suffix(1);
+    while (!component.empty() && (component.front() == ' ' || component.front() == '\t'))
+        component.remove_prefix(1);
+    return component;
+}
+
+bool
+isReservedDeviceName(std::string_view component)
+{
+    // The check is case-insensitive and applies to the name before the
+    // first extension ("nul.tar.gz" is still the NUL device on Windows).
+    size_t dot = component.find('.');
+    std::string_view stem = component.substr(0, dot);
+    std::string upper(stem.size(), '\0');
+    for (size_t i = 0; i < stem.size(); ++i) {
+        unsigned char ch = uint8_t(stem[i]);
+        upper[i] = char((ch >= 'a' && ch <= 'z') ? (ch - 'a' + 'A') : ch);
+    }
+    static constexpr std::string_view reserved[] = {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5",
+        "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
+        "LPT6", "LPT7", "LPT8", "LPT9",
+        // Windows also reserves the ISO/IEC 8859-1 superscript digit
+        // variants: it recognizes \xC2\xB9 \xC2\xB2 \xC2\xB3 (U+00B9/2/3)
+        // as digits in COM#/LPT# device names, so COM¹, COM², COM³, LPT¹,
+        // LPT² and LPT³ address the same devices and are reserved in
+        // every directory (learn.microsoft.com/en-us/windows/win32/
+        // fileio/naming-a-file).
+        "COM\xC2\xB9", "COM\xC2\xB2", "COM\xC2\xB3",
+        "LPT\xC2\xB9", "LPT\xC2\xB2", "LPT\xC2\xB3",
+    };
+    for (const auto &r : reserved) {
+        if (upper == r) return true;
+    }
+    return false;
+}
+
+std::string_view
+truncateUtf8(std::string_view s, size_t max_bytes)
+{
+    if (s.size() <= max_bytes) return s;
+    // Find the last UTF-8 codepoint boundary at or before max_bytes.
+    // A continuation byte has the pattern 10xxxxxx (0x80-0xBF).
+    size_t pos = max_bytes;
+    while (pos > 0 && (uint8_t(s[pos]) & 0xC0) == 0x80)
+        --pos;
+    return s.substr(0, pos);
+}
+
+bool
+hasControlBytes(std::string_view s)
+{
+    for (unsigned char c : s) {
+        if (c == 0u) return true;               // NUL
+        if (c < 0x20u && c != '\t') return true; // ASCII control bytes
+    }
+    return false;
+}
+
+std::string
+capFilenameComponent(std::string_view base, size_t max_bytes)
+{
+    if (base.size() <= max_bytes) return std::string(base);
+    size_t dot = base.find_last_of('.');
+    if (dot != std::string_view::npos &&
+        dot > 0 &&
+        base.size() - dot < 16) {
+        std::string_view ext = base.substr(dot);
+        std::string_view stem = base.substr(0, dot);
+        std::string_view kept = truncateUtf8(stem, max_bytes - ext.size());
+        std::string out;
+        out.reserve(kept.size() + ext.size());
+        out.append(kept.data(), kept.size());
+        out.append(ext.data(), ext.size());
+        return out;
+    }
+    return std::string(truncateUtf8(base, max_bytes));
+}
+
 std::string
 sanitiseExtractedFilename(std::string_view name)
 {
-    // 1. Reject anything whose UTF-8 is malformed or contains NUL/control
-    //    characters. NUL is particularly dangerous: many Windows APIs
-    //    truncate at NUL while the filesystem treats the full name, which
-    //    has historically been used to mask malicious extensions.
+    // Sink-side wrapper composing the rule helpers; order matters (trim
+    // must run before the "." / ".." and reserved-device checks).
     if (name.empty()) return {};
-    if (!isValidUtf8(std::string(name))) return {};
-    for (unsigned char c : name) {
-        if (c == 0u) return {};
-        if (c < 0x20u && c != '\t') return {};   // strip ASCII control bytes
-    }
+    if (!isValidUtf8(name)) return {};
+    if (hasControlBytes(name)) return {};
 
-    // 2. Strip every directory component. We split on BOTH '/' and '\\'
-    //    on every platform: an attacker who crafts a Windows-style path on
-    //    Linux is still trying to escape, and vice versa. We always take
-    //    the last non-empty component.
-    size_t last_sep = name.find_last_of("\\/");
-    std::string_view base = (last_sep == std::string_view::npos)
-                                ? name
-                                : name.substr(last_sep + 1);
+    std::string_view base = baseNameOf(name);
 
-    // 3. Reject ':' rather than stripping a possible drive-letter prefix.
-    //    The Java reference implementation rejects colons too; on Windows
-    //    they can select a drive or an NTFS alternate data stream.
+    // Reject ':' rather than stripping a possible drive-letter prefix.
+    // The Java reference implementation rejects colons too; on Windows
+    // they can select a drive or an NTFS alternate data stream.
     if (base.find(':') != std::string_view::npos) return {};
 
-    // 4. Trim trailing dots and whitespace. Windows silently strips these
-    //    when creating files, so "evil.exe.." resolves to "evil.exe" and
-    //    can collide with or hide a legitimate file. Trim leading
-    //    whitespace too, for symmetry.
-    while (!base.empty() && (base.back() == '.' || base.back() == ' '))
-        base.remove_suffix(1);
-    while (!base.empty() && (base.front() == ' ' || base.front() == '\t'))
-        base.remove_prefix(1);
+    base = trimFilenameEdges(base);
 
-    // 5. Reject "." and ".." outright. These appear standalone after
-    //    stripping a leading directory component (e.g. name == "..").
+    // Reject "." and ".." outright. These appear standalone after
+    // stripping a leading directory component (e.g. name == "..").
     if (base.empty() || base == "." || base == "..") return {};
 
-    // 6. Reject reserved Windows device names. The check is case-insensitive
-    //    and applies to both the bare name and the name before any extension.
-    {
-        size_t dot = base.find('.');
-        std::string_view stem = base.substr(0, dot);
-        std::string upper(stem.size(), '\0');
-        for (size_t i = 0; i < stem.size(); ++i) {
-            unsigned char ch = uint8_t(stem[i]);
-            upper[i] = char((ch >= 'a' && ch <= 'z') ? (ch - 'a' + 'A') : ch);
-        }
-        static constexpr std::string_view reserved[] = {
-            "CON", "PRN", "AUX", "NUL",
-            "COM1", "COM2", "COM3", "COM4", "COM5",
-            "COM6", "COM7", "COM8", "COM9",
-            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5",
-            "LPT6", "LPT7", "LPT8", "LPT9",
-        };
-        for (const auto &r : reserved) {
-            if (upper == r) return {};
-        }
-    }
+    if (isReservedDeviceName(base)) return {};
 
-    // 7. Cap to a sensible byte length. The practical filename limit on
-    //    every filesystem libcdoc supports is 255 bytes (NTFS, ext4, APFS).
-    //    A name longer than that would fail filesystem operations anyway;
-    //    truncating up-front gives a uniform error mode. We truncate from
-    //    the end while keeping the file extension if there is one.
-    //    Truncation respects UTF-8 character boundaries so a multi-byte
-    //    codepoint is never split in half.
-    constexpr size_t MAX_BYTES = 255;
-    if (base.size() > MAX_BYTES) {
-        // Find the last UTF-8 codepoint boundary at or before MAX_BYTES.
-        // A continuation byte has the pattern 10xxxxxx (0x80-0xBF).
-        auto utf8_boundary = [](std::string_view sv, size_t max_pos) -> size_t {
-            size_t pos = std::min(max_pos, sv.size());
-            while (pos > 0 && pos < sv.size() && (uint8_t(sv[pos]) & 0xC0) == 0x80)
-                --pos;
-            return pos;
-        };
-        size_t dot = base.find_last_of('.');
-        if (dot != std::string_view::npos &&
-            dot > 0 &&
-            base.size() - dot < 16) {
-            // Preserve a short extension; truncate the stem.
-            std::string_view ext = base.substr(dot);
-            std::string_view stem = base.substr(0, dot);
-            size_t keep_stem = utf8_boundary(stem, MAX_BYTES - ext.size());
-            std::string out;
-            out.reserve(keep_stem + ext.size());
-            out.assign(stem.data(), keep_stem);
-            out.append(ext.data(), ext.size());
-            return out;
-        }
-        size_t keep = utf8_boundary(base, MAX_BYTES);
-        return std::string(base.substr(0, keep));
-    }
+    // Cap to a sensible byte length. The practical filename limit on
+    // every filesystem libcdoc supports is 255 bytes (NTFS, ext4, APFS).
+    // A name longer than that would fail filesystem operations anyway;
+    // truncating up-front gives a uniform error mode.
+    return capFilenameComponent(base, 255);
+}
 
-    return std::string(base);
+std::string
+filenameDedupKey(std::string_view name)
+{
+    std::string key(name);
+    for (auto& c : key) {
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    }
+    return key;
 }
 
 std::vector<std::string>
