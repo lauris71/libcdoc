@@ -281,7 +281,7 @@ struct CDOC_EXPORT NetworkBackend {
      * password (save() creates it readable by its owner only where the
      * platform supports it).
      */
-    struct SessionCache {
+    struct CDOC_EXPORT SessionCache {
         /// Maximum session lifetime allowed by the SID/MID protocol.
         static constexpr int64_t MAX_AGE_SEC = 24 * 60 * 60;
 
