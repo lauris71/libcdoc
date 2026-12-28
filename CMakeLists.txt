@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Estonian Information System Authority
 # SPDX-License-Identifier: LGPL-2.1-or-later
 
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.22)
 
 if(POLICY CMP0167)
     cmake_policy(SET CMP0167 NEW)
@@ -45,7 +45,10 @@ endif()
 include(GNUInstallDirs)
 
 option(LIBCDOC_WITH_DOCS "Generate documentation with Doxygen" ON)
-option(SKIP_JAVA_TESTS "Skip Java tests (useful when cross-compiling)" OFF)
+if(CMAKE_CROSSCOMPILING OR NOT "$ENV{VSCMD_ARG_HOST_ARCH}" STREQUAL "$ENV{VSCMD_ARG_TGT_ARCH}")
+    set(CROSSCOMPILING YES)
+endif()
+option(SKIP_JAVA_TESTS "Skip Java tests (useful when cross-compiling)" ${CROSSCOMPILING})
 
 find_package(OpenSSL 3.0.0 REQUIRED)
 find_package(ZLIB REQUIRED)

@@ -625,6 +625,16 @@ public class CDocTool {
         return null;
     }
 
+    private static void load(String library) {
+        File lib = new File(library).getAbsoluteFile();
+        // Windows does not search the JNI library's own directory for cdoc.dll
+        File cdoc = new File(lib.getParentFile(), lib.getName().replace("cdoc_java", "cdoc"));
+        if (File.separatorChar == '\\' && cdoc.isFile()) {
+            System.load(cdoc.getPath());
+        }
+        System.load(lib.getPath());
+    }
+
     /**
      * Locate and load the JNI library built by the project's CMake build.
      *
@@ -638,12 +648,12 @@ public class CDocTool {
      */
     static void loadLibrary(String library) {
         if (library != null) {
-            System.load(new File(library).getAbsolutePath());
+            load(library);
             return;
         }
         String prop = System.getProperty("cdoc.library");
         if (prop != null) {
-            System.load(new File(prop).getAbsolutePath());
+            load(prop);
             return;
         }
         try (InputStream is = CDocTool.class.getResourceAsStream("jni.properties")) {
@@ -654,7 +664,7 @@ public class CDocTool {
                 if (dir != null) {
                     String lib = findLibraryInDir(new File(dir));
                     if (lib != null) {
-                        System.load(lib);
+                        load(lib);
                         return;
                     }
                 }
@@ -665,7 +675,8 @@ public class CDocTool {
         String[] candidates = {
             "../../build/macos/cdoc",
             "../../build/macos-debug/cdoc",
-            "../../build/ninja/cdoc",
+            "../../build/default/cdoc",
+            "../../build/vcpkg/cdoc",
             "../../build/linux/cdoc",
             "../../build/cdoc",
             "../../../build/cdoc"
@@ -673,7 +684,7 @@ public class CDocTool {
         for (String d : candidates) {
             String lib = findLibraryInDir(new File(d));
             if (lib != null) {
-                System.load(lib);
+                load(lib);
                 return;
             }
         }
@@ -684,7 +695,7 @@ public class CDocTool {
             for (File p : presets) {
                 String lib = findLibraryInDir(new File(p, "cdoc"));
                 if (lib != null) {
-                    System.load(lib);
+                    load(lib);
                     return;
                 }
             }

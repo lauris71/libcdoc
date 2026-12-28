@@ -1,14 +1,22 @@
 {
-  "version": 8,
+  "version": 3,
   "configurePresets": [
     {
-      "name": "ninja",
-      "displayName": "Ninja",
-      "description": "Sets Ninja generator, build and install directory",
+      "name": "default",
+      "displayName": "Default",
+      "description": "Debug build with the Ninja generator and system dependencies",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
-        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_BUILD_TYPE": "Debug"
+      }
+    },
+    {
+      "name": "vcpkg",
+      "displayName": "vcpkg",
+      "description": "Default build with vcpkg dependencies, installed under out/install",
+      "inherits": "default",
+      "cacheVariables": {
         "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
         "CMAKE_INSTALL_PREFIX": "${sourceDir}/out/install/${presetName}",
         "VCPKG_MANIFEST_FEATURES": "tests"
@@ -17,89 +25,73 @@
     {
       "name": "macos",
       "description": "This macos build is only available on macOS",
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "generator": "Ninja",
+      "inherits": "vcpkg",
       "condition": {
         "type": "equals",
         "lhs": "${hostSystemName}",
         "rhs": "Darwin"
       },
+      "environment": {
+        "MACOS_DEPLOYMENT_TARGET": "14.0"
+      },
       "cacheVariables": {
         "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "14.0",
-        "CMAKE_FIND_ROOT_PATH": "$env{DEST};/opt/homebrew",
-        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "$env{MACOS_DEPLOYMENT_TARGET}",
+        "CMAKE_FIND_ROOT_PATH": "/opt/homebrew",
         "VCPKG_TARGET_TRIPLET": "arm64-x64-osx",
-        "VCPKG_MANIFEST_FEATURES": "tests",
-        "FRAMEWORK_DESTINATION": "$env{DEST}/lib"
-      },
-      "installDir": "$env{DEST}"
-    },
-    {
-      "name": "mobile",
-      "hidden": true,
-      "binaryDir": "${sourceDir}/build/${presetName}",
-      "generator": "Ninja",
-      "environment": {
-        "DEST_SUFFIX": ".${presetName}"
-      },
-      "cacheVariables": {
-        "CMAKE_DISABLE_FIND_PACKAGE_Boost": "YES",
-        "CMAKE_DISABLE_FIND_PACKAGE_Doxygen": "YES",
-        "CMAKE_TOOLCHAIN_FILE": "$env{VCPKG_ROOT}/scripts/buildsystems/vcpkg.cmake"
-      }
-    },
-    {
-      "name": "ios",
-      "hidden": true,
-      "inherits": ["mobile", "macos"],
-      "cacheVariables": {
-        "CMAKE_SYSTEM_NAME": "iOS",
-        "CMAKE_OSX_ARCHITECTURES": "arm64",
-        "CMAKE_OSX_SYSROOT": "${presetName}",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "16.3",
-        "CMAKE_DISABLE_FIND_PACKAGE_SWIG": "YES"
+        "FRAMEWORK_DESTINATION": {
+          "type": "STRING",
+          "value": "lib"
+        }
       }
     },
     {
       "name": "iphoneos",
-      "inherits": "ios",
+      "inherits": "macos",
       "description": "This iphoneos build is only available on macOS",
+      "environment": {
+        "IOS_DEPLOYMENT_TARGET": "16.3"
+      },
       "cacheVariables": {
+        "CMAKE_DISABLE_FIND_PACKAGE_Boost": "YES",
+        "CMAKE_DISABLE_FIND_PACKAGE_Doxygen": "YES",
+        "CMAKE_SYSTEM_NAME": "iOS",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "CMAKE_OSX_SYSROOT": "${presetName}",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "$env{IOS_DEPLOYMENT_TARGET}",
+        "CMAKE_DISABLE_FIND_PACKAGE_SWIG": "YES",
         "VCPKG_TARGET_TRIPLET": "arm64-ios"
       }
     },
     {
       "name": "iphonesimulator",
-      "inherits": "ios",
+      "inherits": "iphoneos",
       "description": "This iphonesimulator build is only available on macOS",
       "cacheVariables": {
         "VCPKG_TARGET_TRIPLET": "arm64-ios-simulator"
       }
     },
     {
-      "name": "android",
-      "hidden": true,
-      "inherits": "mobile",
-      "cacheVariables": {
-        "CMAKE_SYSTEM_NAME": "Android",
-        "CMAKE_SYSTEM_VERSION": "30",
-        "BUILD_SHARED_LIBS": "NO",
-        "SKIP_JAVA_TESTS": "YES"
-      }
-    },
-    {
       "name": "androidarm",
-      "inherits": "android",
+      "inherits": "vcpkg",
       "description": "androidarm build",
+      "environment": {
+        "ANDROID_API_LEVEL": "30"
+      },
       "cacheVariables": {
+        "CMAKE_DISABLE_FIND_PACKAGE_Boost": "YES",
+        "CMAKE_DISABLE_FIND_PACKAGE_Doxygen": "YES",
         "CMAKE_ANDROID_ARCH_ABI": "armeabi-v7a",
+        "CMAKE_ANDROID_NDK": "$env{ANDROID_NDK_HOME}",
+        "CMAKE_SYSTEM_NAME": "Android",
+        "CMAKE_SYSTEM_VERSION": "$env{ANDROID_API_LEVEL}",
+        "BUILD_SHARED_LIBS": "NO",
         "VCPKG_TARGET_TRIPLET": "arm-neon-android"
       }
     },
     {
       "name": "androidarm64",
-      "inherits": "android",
+      "inherits": "androidarm",
       "description": "androidarm64 build",
       "cacheVariables": {
         "CMAKE_ANDROID_ARCH_ABI": "arm64-v8a",
@@ -108,7 +100,7 @@
     },
     {
       "name": "androidx86_64",
-      "inherits": "android",
+      "inherits": "androidarm",
       "description": "androidx86_64 build",
       "cacheVariables": {
         "CMAKE_ANDROID_ARCH_ABI": "x86_64",
@@ -129,24 +121,65 @@
     {
       "name": "sanitize",
       "displayName": "Sanitizers (ASan+UBSan)",
-      "description": "Debug build with AddressSanitizer and UndefinedBehaviorSanitizer for running the unit tests (system dependencies, no vcpkg; requires boost-test, openssl, libxml2, zlib and flatbuffers development packages)",
+      "description": "Debug build with AddressSanitizer and UndefinedBehaviorSanitizer for the unit tests; system dependencies, no vcpkg (requires boost-test, openssl, libxml2, zlib and flatbuffers development packages); leak detection on Linux",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
+      "condition": {
+        "type": "notEquals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Windows"
+      },
+      "environment": {
+        "SANITIZER_FLAGS": "-fsanitize=address,undefined",
+        "SANITIZER_LDFLAGS": "$env{SANITIZER_FLAGS}"
+      },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
-        "CMAKE_CXX_FLAGS": "-fsanitize=address,undefined -fno-omit-frame-pointer",
-        "CMAKE_EXE_LINKER_FLAGS": "-fsanitize=address,undefined",
-        "CMAKE_SHARED_LINKER_FLAGS": "-fsanitize=address,undefined",
+        "CMAKE_C_FLAGS": "$env{SANITIZER_FLAGS} -fno-omit-frame-pointer",
+        "CMAKE_CXX_FLAGS": "$env{SANITIZER_FLAGS} -fno-omit-frame-pointer",
+        "CMAKE_EXE_LINKER_FLAGS": "$env{SANITIZER_LDFLAGS}",
+        "CMAKE_SHARED_LINKER_FLAGS": "$env{SANITIZER_LDFLAGS}",
+        "CMAKE_MODULE_LINKER_FLAGS": "$env{SANITIZER_LDFLAGS}",
         "CMAKE_DISABLE_FIND_PACKAGE_SWIG": "YES",
         "CMAKE_DISABLE_FIND_PACKAGE_Doxygen": "YES"
+      }
+    },
+    {
+      "name": "sanitize-macos",
+      "displayName": "Sanitizers (ASan+UBSan+LSan, macOS)",
+      "description": "arm64 ASan/UBSan/LSan build with Homebrew LLVM (brew install llvm) and Homebrew dependencies; run from the build tree, do not install",
+      "inherits": "sanitize",
+      "condition": {
+        "type": "equals",
+        "lhs": "${hostSystemName}",
+        "rhs": "Darwin"
+      },
+      "environment": {
+        "LLVM": "/opt/homebrew/opt/llvm",
+        "SANITIZER_LDFLAGS": "$env{SANITIZER_FLAGS} -L$env{LLVM}/lib/c++ -L$env{LLVM}/lib/unwind -Wl,-rpath,$env{LLVM}/lib/c++ -Wl,-rpath,$env{LLVM}/lib/unwind -lunwind"
+      },
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "$env{LLVM}/bin/clang",
+        "CMAKE_CXX_COMPILER": "$env{LLVM}/bin/clang++",
+        "CMAKE_OSX_SYSROOT": "macosx",
+        "CMAKE_OSX_ARCHITECTURES": "arm64",
+        "OPENSSL_ROOT_DIR": "/opt/homebrew/opt/openssl@3"
       }
     }
   ],
   "buildPresets":
   [
     {
+      "name": "default",
+      "configurePreset": "default"
+    },
+    {
       "name": "sanitize",
       "configurePreset": "sanitize"
+    },
+    {
+      "name": "sanitize-macos",
+      "configurePreset": "sanitize-macos"
     },
     {
       "name": "macos",
@@ -175,6 +208,45 @@
     {
       "name": "windows",
       "configurePreset": "windows"
+    }
+  ],
+  "testPresets":
+  [
+    {
+      "name": "default",
+      "configurePreset": "default",
+      "output": {
+        "outputOnFailure": true
+      },
+      "execution": {
+        "noTestsAction": "error"
+      }
+    },
+    {
+      "name": "macos",
+      "configurePreset": "macos",
+      "inherits": "default"
+    },
+    {
+      "name": "windows",
+      "configurePreset": "windows",
+      "inherits": "default"
+    },
+    {
+      "name": "sanitize",
+      "configurePreset": "sanitize",
+      "inherits": "default",
+      "environment": {
+        "UBSAN_OPTIONS": "print_stacktrace=1:halt_on_error=1"
+      }
+    },
+    {
+      "name": "sanitize-macos",
+      "configurePreset": "sanitize-macos",
+      "inherits": "sanitize",
+      "environment": {
+        "ASAN_OPTIONS": "detect_leaks=1"
+      }
     }
   ]
 }

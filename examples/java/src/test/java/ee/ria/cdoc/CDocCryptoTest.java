@@ -187,10 +187,12 @@ public class CDocCryptoTest {
         assertEquals(CDoc.OK, wrtr.addFile("payload.bin", PAYLOAD.length));
         assertEquals(CDoc.OK, wrtr.writeData(PAYLOAD));
         assertEquals(CDoc.OK, wrtr.finishEncryption());
+        wrtr.delete();
 
         CDocReader rdr = CDocReader.createReader(container.getAbsolutePath(), null, null, null);
         LockVector locks = rdr.getLocks();
         assertEquals(3, locks.size());
+        rdr.delete();
 
         // Each recipient can decrypt independently
         decrypt(container, new SecretCrypto(password.getBytes()), 0);
@@ -213,6 +215,7 @@ public class CDocCryptoTest {
         } catch (CDocException e) {
             failed = true;
         }
+        rdr.delete();
         assertTrue(failed, "decryption with wrong password must fail");
     }
 
@@ -230,6 +233,8 @@ public class CDocCryptoTest {
         assertEquals(CDoc.OK, wrtr.addFile("payload.bin", PAYLOAD.length));
         assertEquals(CDoc.OK, wrtr.writeData(PAYLOAD));
         assertEquals(CDoc.OK, wrtr.finishEncryption());
+        // Close the container now: Windows cannot delete the temp directory while it is open
+        wrtr.delete();
     }
 
     /** Decrypt the payload from a container using the lock at index lockIdx. */
@@ -249,6 +254,7 @@ public class CDocCryptoTest {
         assertArrayEquals(PAYLOAD, data);
         assertEquals(CDoc.END_OF_STREAM, rdr.nextFile(fi));
         assertEquals(CDoc.OK, rdr.finishDecryption());
+        rdr.delete();
     }
 
     /** Password/raw-key backend: supplies the secret for symmetric recipients. */

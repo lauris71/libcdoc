@@ -10,7 +10,6 @@
 #include "DDocReader.h"
 #include "Lock.h"
 #include "Utils.h"
-#include "ZStream.h"
 #include "utils/memory.h"
 
 #include <openssl/evp.h>
@@ -22,9 +21,7 @@
 
 using namespace libcdoc;
 
-constexpr std::string_view MIME_ZLIB = "http://www.isi.edu/in-noes/iana/assignments/media-types/application/zip";
 constexpr std::string_view MIME_DDOC = "http://www.sk.ee/DigiDoc/v1.3.0/digidoc.xsd";
-constexpr std::string_view MIME_DDOC_OLD = "http://www.sk.ee/DigiDoc/1.3.0/digidoc.xsd";
 
 // CDoc 1.0 used AES-CBC; CDoc 1.1 switched to AES-GCM and all CDoc 1.0
 // containers have long since expired. AES-CBC also has no authentication,
@@ -253,7 +250,7 @@ CDoc1Reader::decrypt(const std::vector<uint8_t>& fmk, libcdoc::MultiDataConsumer
     libcdoc::FilenameState names;
     PolicyConsumer guarded{*dst, policy, names};
     return CDoc1Reader::decryptData(fmk, [&](DataSource &src, const std::string &mime) -> result_t {
-        if(mime == MIME_DDOC || mime == MIME_DDOC_OLD) {
+        if(mime == MIME_DDOC) {
             LOG_DBG("Contains DDoc content {}", mime);
             auto rv = DDOCReader(src).parse(&guarded);
             if (rv != libcdoc::OK) {
@@ -287,7 +284,7 @@ CDoc1Reader::beginDecryption(const std::vector<uint8_t>& fmk)
     // attempt must not become false duplicates in this one.
     d->names = libcdoc::FilenameState{};
     auto rv = CDoc1Reader::decryptData(fmk, [&](DataSource &src, const std::string &mime) -> result_t {
-        if(mime == MIME_DDOC || mime == MIME_DDOC_OLD) {
+        if(mime == MIME_DDOC) {
             LOG_DBG("Contains DDoc content {}", mime);
             auto rv = DDOCReader(src).files(d->files);
             if (rv != libcdoc::OK) {
@@ -559,18 +556,7 @@ result_t CDoc1Reader::decryptData(const std::vector<uint8_t>& fmk,
         report_failure();
         return CRYPTO_ERROR;
     }
-    libcdoc::result_t inner_rv = libcdoc::OK;
-    if (d->mime == MIME_ZLIB) {
-        // N7: cap decompressed size to prevent decompression bombs.
-        // CDoc1 buffers whole files in memory, so a smaller default (2 GiB)
-        // is used compared to CDoc2's streaming default (20 GiB).
-        static constexpr int64_t DEFAULT_MAX = 2LL * 1024 * 1024 * 1024;
-        int64_t max_size = conf ? conf->getInt64(libcdoc::Configuration::CDOC1_MAX_DECOMPRESSED_SIZE, DEFAULT_MAX) : DEFAULT_MAX;
-        libcdoc::ZSource zsrc(&dec, false, max_size);
-        inner_rv = f(zsrc, d->properties["OriginalMimeType"]);
-    } else {
-        inner_rv = f(dec, d->mime);
-    }
+    libcdoc::result_t inner_rv = f(dec, d->mime);
     if (inner_rv < OK) {
         // Body parse/decrypt failure. Could be a real I/O glitch, or a
         // tampered container - we cannot tell, and on principle we treat

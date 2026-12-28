@@ -57,7 +57,6 @@
 %ignore libcdoc::Configuration::SHARE_SIGNER_MID;
 %ignore libcdoc::Configuration::PHONE_NUMBER;
 %ignore libcdoc::Configuration::DISPLAY_TEXT;
-%ignore libcdoc::Configuration::CDOC1_MAX_DECOMPRESSED_SIZE;
 %ignore libcdoc::Configuration::CDOC2_MAX_DECOMPRESSED_SIZE;
 %ignore libcdoc::Configuration::ALLOW_PATHNAMES;
 %ignore libcdoc::Configuration::FILENAME_MODE;
@@ -750,7 +749,6 @@ static jobject SWIG_StringMapToJavaMap(JNIEnv *jenv, const std::map<std::string,
     public static final String SHARE_SIGNER_MID = "MOBILE_ID";
     public static final String PHONE_NUMBER = "PHONE_NUMBER";
     public static final String DISPLAY_TEXT = "DISPLAY_TEXT";
-    public static final String CDOC1_MAX_DECOMPRESSED_SIZE = "CDOC1_MAX_DECOMPRESSED_SIZE";
     public static final String CDOC2_MAX_DECOMPRESSED_SIZE = "CDOC2_MAX_DECOMPRESSED_SIZE";
     public static final String ALLOW_PATHNAMES = "ALLOW_PATHNAMES";
     public static final String FILENAME_MODE = "FILENAME_MODE";

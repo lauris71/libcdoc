@@ -13,6 +13,7 @@
   #else
       #define CDOC_EXPORT __declspec(dllimport)
   #endif
+  #define CDOC_NO_EXPORT
   #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
 	#define CDOC_DEPRECATED __declspec(deprecated)
   #else
@@ -26,6 +27,7 @@
   #define STDCALL __stdcall
 #else
   #define CDOC_EXPORT __attribute__ ((visibility("default")))
+  #define CDOC_NO_EXPORT __attribute__ ((visibility("hidden")))
   #define CDOC_DEPRECATED __attribute__ ((__deprecated__))
   #define CDOC_DO_PRAGMA(text) _Pragma(#text)
   #define CDOC_WARNING_PUSH CDOC_DO_PRAGMA(GCC diagnostic push)

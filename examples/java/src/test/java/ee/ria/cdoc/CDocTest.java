@@ -95,6 +95,8 @@ public class CDocTest {
         assertEquals(CDoc.OK, wrtr.addFile("payload.bin", payload.length));
         assertEquals(CDoc.OK, wrtr.writeData(payload));
         assertEquals(CDoc.OK, wrtr.finishEncryption());
+        // Close the container now: Windows cannot delete the temp directory while it is open
+        wrtr.delete();
 
         CDocReader rdr = CDocReader.createReader(container.getAbsolutePath(), null, crypto, null);
         assertNotNull(rdr);
@@ -138,6 +140,7 @@ public class CDocTest {
         assertArrayEquals(payload, data);
         assertEquals(CDoc.END_OF_STREAM, rdr.nextFile(fi));
         assertEquals(CDoc.OK, rdr.finishDecryption());
+        rdr.delete();
     }
 
     /**
@@ -166,6 +169,7 @@ public class CDocTest {
         assertEquals(CDoc.OK, wrtr.addFile(fileName, payload.length));
         assertEquals(CDoc.OK, wrtr.writeData(payload));
         assertEquals(CDoc.OK, wrtr.finishEncryption());
+        wrtr.delete();
 
         // The label must be stored in the container as standard UTF-8.
         // Under JNI modified UTF-8, '🚀' would be stored as the 6-byte
@@ -191,6 +195,7 @@ public class CDocTest {
         assertArrayEquals(payload, data);
         assertEquals(CDoc.END_OF_STREAM, rdr.nextFile(fi));
         assertEquals(CDoc.OK, rdr.finishDecryption());
+        rdr.delete();
 
         // Labels parsed back into a Map must also carry standard UTF-8.
         // Use an auto-generated (machine-readable) label for parseLabel:

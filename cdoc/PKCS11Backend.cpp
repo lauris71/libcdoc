@@ -27,7 +27,7 @@
 #include <dlfcn.h>
 #endif
 
-struct libcdoc::PKCS11Backend::Private
+struct CDOC_NO_EXPORT libcdoc::PKCS11Backend::Private
 {
 public:
     int login(int slot, const std::vector<uint8_t>& pin);
